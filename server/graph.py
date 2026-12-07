@@ -20,7 +20,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
 import brain
-from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, resolve, search, submit
+from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, resolve, search, submit, upfile
 
 RETRY = 2  # 没办成最多再试 2 次
 GROUND = 0.5  # 回复内容在资料里找得到的比例低于它就算“像是编的”（30 题标定）
@@ -52,8 +52,27 @@ def can_return(o):
     return f"不能直接退：签收 {o['days']} 天，已过 {RETURN_DAYS} 天退货期，要破例须转人工"
 
 
+def lastsaid(s):
+    return next((m for m in reversed(s["messages"]) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")), None)
+
+
 def said(s):
-    return next((m.content for m in reversed(s["messages"]) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")), "")
+    m = lastsaid(s)
+    return brain.words(m) if m else ""
+
+
+def media_note(m):
+    """顾客这一句带的图片视频，告诉模型系统看出了什么、哪些不能猜。"""
+    out = []
+    seen = m.additional_kwargs.get("seen") or []
+    for i, x in enumerate(m.additional_kwargs.get("media") or []):
+        if x["kind"] == "video":
+            out.append("视频：你看不了视频，别猜内容。请顾客用文字说一下，或转人工，客服能直接看。")
+        elif i < len(seen) and brain.useful([seen[i]]):
+            out.append(f"图片：{seen[i]}（系统看图结果，仅供参考）")
+        else:
+            out.append("图片：不是指示灯照片或设置页截图，系统不识别这类图。别猜图里内容，请顾客用文字说明，或转人工让客服看。")
+    return out
 
 
 def context(s):
@@ -62,19 +81,41 @@ def context(s):
     hits = search(said(s))
     ref = "\n".join(f"《{k['t']}》{k['a']}（依据：{k['src']}，相关度 {sc}）" for sc, k in hits) or "（按顾客原话没有查到资料）"
     text = "【顾客订单】\n" + ("\n".join(orders) or "（没有订单）") + "\n【参考资料】\n" + ref
+    m = lastsaid(s)
+    note = media_note(m) if m else []
+    if note:
+        text += "\n【顾客发的图片视频】\n" + "\n".join(note)
     d = f"记起顾客 {len(orders)} 张订单；按原话预查 → " + (f"《{hits[0][1]['t']}》{hits[0][0]}" if hits else "没有够格的资料")
     return text, d
 
 
+CANT = "这个我看不出来：我只认得路由器指示灯照片和设置页截图，视频也看不了。能用文字说说是什么情况吗？也可以转人工，客服能直接看。"
+
+
 def agent(s: State):
+    last = s["messages"][-1]
+    fresh = isinstance(last, HumanMessage)
+    pre, out = [], []
+    media = last.additional_kwargs.get("media") if fresh else None
+    if media and "seen" not in last.additional_kwargs:     # 顾客发了图：系统先看图，结果记在这条消息上
+        imgs = [x for x in media if x["kind"] == "image"][:3]
+        seen = [brain.see(upfile(x["url"])) for x in imgs]
+        last = HumanMessage(last.content, id=last.id, additional_kwargs={**last.additional_kwargs, "seen": seen})
+        s = {**s, "messages": s["messages"][:-1] + [last]}
+        out.append(last)
+        vids = len(media) - len(imgs)
+        d = "；".join(x or "没看" for x in seen) + ("；" if seen and vids else "") + (f"{vids} 段视频只给人工看" if vids else "")
+        pre.append(step("客服", "看图：" + d, "模型" if any(seen) else "系统"))
     ctx, d = context(s)
-    fresh = isinstance(s["messages"][-1], HumanMessage)
-    pre = [step("客服", d, "系统")] if fresh else []
+    if fresh:
+        pre.insert(0, step("客服", d, "系统"))
+    if fresh and media and not brain.words(last):         # 只发了图、又认不出：系统直接请顾客说明，不让模型猜
+        return {"messages": out + [AIMessage(CANT)], "steps": pre + [step("客服", "认不出这类图，请顾客用文字说明或转人工", "系统")]}
     msg = brain.think(s["messages"], ctx)
     if msg.tool_calls:
         u = "、".join(f"{c['name']}({', '.join(str(v) for v in c['args'].values())})" for c in msg.tool_calls)
-        return {"messages": [msg], "steps": pre + [step("客服", "要用：" + u, "模型")]}
-    return {"messages": [msg], "steps": pre + [step("客服", "写好回复", "模型")]}
+        return {"messages": out + [msg], "steps": pre + [step("客服", "要用：" + u, "模型")]}
+    return {"messages": out + [msg], "steps": pre + [step("客服", "写好回复", "模型")]}
 
 
 def after_agent(s: State):
@@ -138,10 +179,16 @@ def guard(s: State):
                 steps.append(step("系统把关", f"本人订单、规则通过，出确认卡"))
         elif n == "transfer_to_human":
             # 转人工时由系统从顾客原话里对出是哪一单、想办什么，交接卡才有订单和可选的决定
-            words = said(s)
-            o2 = resolve(cust, oid) or resolve(cust, words) or next((x for x in re.findall(r"R\d{4}", words) if own(x)), "")
+            # 往回看顾客最近三句（常见：AI 先问“要不要转人工”，顾客只回“转人工”）
+            recent = [brain.words(m) for m in s["messages"] if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")][-3:]
+            o2, words = resolve(cust, oid), ""
+            for w in reversed(recent):
+                o2 = o2 or resolve(cust, w) or next((x for x in re.findall(r"R\d{4}", w) if own(x)), "")
+                if o2:
+                    words = w
+                    break
             intent = "return" if re.search(r"退", words) and o2 else "install" if re.search(r"安装|上门", words) and o2 else "human"
-            upd["handoff"] = {"intent": intent, "order": o2, "reason": a.get("reason", "顾客要求人工")}
+            upd["handoff"] = {"intent": intent, "order": o2, "reason": a.get("reason", "顾客要求人工"), "said": words}
             r = {"ok": True, "note": "已转人工。"}
             steps.append(step("系统把关", "转人工：" + a.get("reason", "")))
         else:
@@ -217,8 +264,9 @@ def confirm(s: State):
     ans = interrupt({"type": "confirm", "card": card(s["pending"])})
     if ans.get("ok"):
         return {"steps": [step("顾客确认", "顾客点了确认", "人")]}
-    if ans.get("text"):
-        return {"pending": None, "messages": [HumanMessage(ans["text"])], "steps": [step("顾客确认", "顾客没点，改说别的", "人")]}
+    if ans.get("msg") or ans.get("text"):
+        m = ans.get("msg") or HumanMessage(ans["text"])
+        return {"pending": None, "messages": [m], "steps": [step("顾客确认", "顾客没点，改说别的", "人")]}
     return {"pending": None, "messages": [AIMessage("好的，没有提交。")], "steps": [step("顾客确认", "顾客不办了", "人")]}
 
 
@@ -260,6 +308,23 @@ def after_do(s: State):
 
 
 # ---------------- 人来定（人） ----------------
+def media_facts(msgs):
+    """顾客发过的图片视频原样带进交接卡，人工点开就能看；AI 看图的结论只作参考。"""
+    out = []
+    for m in msgs:
+        md = m.additional_kwargs.get("media") or []
+        seen = m.additional_kwargs.get("seen") or []
+        imgs = [x["url"] for x in md if x["kind"] == "image"]
+        vids = [x["url"] for x in md if x["kind"] == "video"]
+        if imgs:
+            ok = brain.useful(seen)
+            out.append({"k": "顾客发的图", "v": ("AI 看图（仅供参考）：" + "；".join(ok)) if ok else f"{len(imgs)} 张图片，AI 没认出，请直接看",
+                        "src": "顾客", "ref": "m:" + m.id, "media": imgs})
+        if vids:
+            out.append({"k": "顾客发的视频", "v": f"{len(vids)} 段视频，AI 不看视频，请直接看", "src": "顾客", "ref": "m:" + m.id, "media": vids, "kind": "video"})
+    return out
+
+
 WHO = {"c1": "林*", "c2": "周*"}   # 演示顾客的打码名
 TAIL = {"同意退货": "退款会原路退回，快递上门取件。", "先上门调试": "师傅会先上门调试，不另收费。", "不同意退货": "如果还有新的情况，可以继续补充。"}
 
@@ -289,8 +354,11 @@ def human(s: State):
         facts.append({"k": "退货规则", "v": f"签收 {RETURN_DAYS} 日内、配件齐全可退", "src": "资料", "ref": "k:k4"})
     if h.get("slot"):
         facts.append({"k": "想约时间", "v": h["slot"], "src": "顾客", "ref": "m:" + (last.id if last else ""), "ed": 1})
-    if last:
-        facts.append({"k": "顾客说的", "v": last.content[:40], "src": "顾客", "ref": "m:" + last.id, "ed": 1})
+    if h.get("said"):                                   # 转人工时说明情况的那句（不是光一句“转人工”）
+        last = next((m for m in reversed(msgs) if brain.words(m) == h["said"]), last)
+    if last and brain.words(last):
+        facts.append({"k": "顾客说的", "v": brain.words(last)[:40] if last.content == brain.PH else last.content[:40], "src": "顾客", "ref": "m:" + last.id, "ed": 1})
+    facts += media_facts(msgs)
     st = s.get("steps", [])
     did = [x for x, ok in [("查过订单", any("查订单" in t["d"] or "列出本人订单" in t["d"] for t in st)),
                            ("查过资料", any("查资料" in t["d"] or "预查 → 《" in t["d"] for t in st)),

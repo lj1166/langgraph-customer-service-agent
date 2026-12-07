@@ -13,6 +13,17 @@ const ck = (n, c) => { c ? pass++ : bad.push(n); console.log((c ? '  ✓ ' : '  
   const until = async (f, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await p.evaluate(f).catch(() => false)) return true; await p.waitForTimeout(250) } return false }
   const txt = (sel) => p.evaluate((s) => [...document.querySelectorAll(s)].map((e) => e.innerText).join('\n'), sel)
   const say = async (t) => { await p.fill('#say', t); await p.press('#say', 'Enter') }
+  // 真模型有时直接转人工，有时先问“要不要转人工”：后一种就点一下“转人工”
+  const relayed = async () => {
+    const t = Date.now()
+    while (Date.now() - t < 60000) {
+      const st = await p.evaluate(() => ({ busy: !!document.querySelector('.phone .think'), relay: [...document.querySelectorAll('[data-act=relay]')].length, ask: [...document.querySelectorAll('.phone .acts button')].filter((b) => b.innerText.trim() === '转人工' && !b.disabled).length }))
+      if (!st.busy && st.relay) return true
+      if (!st.busy && st.ask) { await p.locator('.phone .acts button', { hasText: '转人工' }).last().click(); await p.waitForTimeout(500) }
+      await p.waitForTimeout(400)
+    }
+    return false
+  }
   await p.goto(U + '#/stage'); await p.waitForTimeout(2500)
   await p.getByRole('button', { name: '从头开始' }).click(); await p.waitForTimeout(1200)
 
@@ -37,7 +48,7 @@ const ck = (n, c) => { c ? pass++ : bad.push(n); console.log((c ? '  ✓ ' : '  
 
   console.log('■ 超期退货：交接卡 → 转过去 → 人工台决定 → 顾客看到结果')
   await say('全屋套装我要退货')
-  ck('顾客看到“我这样转告，对吗”', await until(() => !!document.querySelector('[data-act=relay]')))
+  ck('顾客看到“我这样转告，对吗”', await relayed())
   await p.locator('[data-act=relay]').last().click()
   ck('人工台出现这张卡，处理中', await until(() => /是否破例退货/.test(document.querySelector('.desk')?.innerText || '') && /处理中/.test(document.querySelector('.desk').innerText), 8000))
   ck('事实由系统填：签收 10 天，1299 元', /签收 10 天，1299 元/.test(await txt('.desk')))
@@ -47,6 +58,31 @@ const ck = (n, c) => { c ? pass++ : bad.push(n); console.log((c ? '  ✓ ' : '  
   ck('顾客看到处理结果和退货单号', await until(() => /处理结果：同意退货[\s\S]*退货已办好/.test(document.querySelector('.phone').innerText)))
   await p.waitForTimeout(800)
   await p.screenshot({ path: `${out}/live-3.png` })
+
+  console.log('■ 发指示灯照片：AI 看图，按资料作答，标“仅供参考”')
+  const F = (n) => require('path').resolve(__dirname, 'fixtures', n)
+  await p.setInputFiles('#pick', F('light.jpg'))
+  await until(() => document.querySelectorAll('.att .th').length === 1 && !document.querySelector('.att .ld'))
+  await p.click('.pf .inp > button')
+  ck('顾客消息里有这张图', await until(() => [...document.querySelectorAll('.phone .me .md img')].some((i) => /\/files\//.test(i.src))))
+  ck('图下标出 AI 看图结果和“仅供参考”', await until(() => /AI 看图：[\s\S]*红[\s\S]*仅供参考/.test(document.querySelector('.phone').innerText), 40000))
+  ck('按资料作答（网线 / WAN 口 / 光猫）', await until(() => { const a = [...document.querySelectorAll('.phone .m.ai')].pop(); return a && /网线|WAN|光猫/.test(a.innerText) }, 40000))
+  ck('过程栏有“看图”这一步', /看图/.test(await txt('.trace')))
+  await p.screenshot({ path: `${out}/live-4.png` })
+
+  console.log('■ 发视频＋找人工：交接卡带上图和视频，人工点开能看')
+  await p.setInputFiles('#pick', F('light.webm'))
+  await until(() => !document.querySelector('.att .ld'))
+  await p.fill('#say', '灯一直这样闪，我要找人工')
+  await p.click('.pf .inp > button')
+  ck('出交接卡', await relayed())
+  await p.locator('[data-act=relay]').last().click()
+  ck('人工台事实里有图和视频', await until(() => { const d = document.querySelector('.desk'); return d && d.querySelector('.fr .mm img') && d.querySelector('.fr .mm .vd') }, 10000))
+  await p.locator('.desk .fr .mm .vd').first().click()
+  ck('点开能播视频', await until(() => !!document.querySelector('.el-dialog video'), 5000))
+  await p.waitForTimeout(600)
+  await p.screenshot({ path: `${out}/live-5.png` })
+  await p.keyboard.press('Escape')
 
   console.log('■ 页面没报错')
   ck('没有脚本错误', errs.length === 0)

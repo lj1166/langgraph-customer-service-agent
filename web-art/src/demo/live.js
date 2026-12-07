@@ -41,7 +41,7 @@ function kbBySrc(src) { return S.kb.find((k) => k.on && src && (src.includes(k.s
 function convert(m) {
   const base = { id: m.id, who: m.who, at: now(), ts: Date.now(), bid: m.id }
   const c = m.card || {}
-  if (m.who === 'me') return { ...base, type: 'text', text: m.text }
+  if (m.who === 'me') return { ...base, type: 'text', text: m.text, media: m.media || [], seen: m.seen || [] }
   if (m.who === 'sys') return { ...base, type: 'text', text: m.text }
   if (c.type === 'decision') return { ...base, type: 'decision', text: m.text, dec: c.dec }
   if (m.who === 'staff') return { ...base, type: 'text', text: m.text }
@@ -70,8 +70,8 @@ function seen() { return new Set(S.chat.map((m) => m.bid).filter(Boolean)) }
 function addFrom(list, mine) {
   const have = seen()
   list.forEach((m) => {
-    if (have.has(m.id)) return
-    if (m.who === 'me' && mine && !mine.bid) { mine.bid = m.id; mine.id = m.id; return }   // 自己刚发的那句，换上后端的编号
+    if (have.has(m.id)) { const loc = S.chat.find((x) => x.bid === m.id); if (loc && m.seen && m.seen.length && !(loc.seen && loc.seen.length)) loc.seen = m.seen; return }
+    if (m.who === 'me' && mine && !mine.bid) { mine.bid = m.id; mine.id = m.id; if (m.seen && m.seen.length) mine.seen = m.seen; return }   // 自己刚发的那句，换上后端的编号
     if (m.who === 'me' && mine) return
     S.chat.push(convert(m))
   })
@@ -111,16 +111,22 @@ async function turn(path, body, q, mine) {
 }
 
 // ---- 顾客 ----
-export async function say(text) {
-  text = text.trim(); if (!text) return
+// 上传一个图片或视频，返回 {url, kind}
+export async function upload(file) {
+  const r = await fetch(API + '/upload?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+  if (!r.ok) throw new Error(JSON.parse(await r.text()).detail || '上传失败')
+  return r.json()
+}
+export async function say(text, media = []) {
+  text = (text || '').trim(); if (!text && !media.length) return
   S.started = true; S.pref.打字++
   Object.values(S.chat).forEach((m) => { if (m.type === 'confirm' && !m.off) m.off = '没有提交' })   // 卡没点就打字＝不办这一件
-  const mine = push('me', 'text', { text })
+  const mine = push('me', 'text', { text, media })
   if (S.cases.find((c) => c.thread === S.thread && c.st === '处理中')) {   // 人工已接手：话直接给人工，AI 不插话
-    await stream('/chat', { thread: S.thread, text }, (ev, d) => ev === 'done' && addFrom(d.messages, mine)).catch(() => {})
+    await stream('/chat', { thread: S.thread, text, media }, (ev, d) => ev === 'done' && addFrom(d.messages, mine)).catch(() => {})
     return syncCases()
   }
-  await turn('/chat', { thread: S.thread, text }, text, mine)
+  await turn('/chat', { thread: S.thread, text, media }, text || '［发了图片/视频］', mine)
 }
 export async function go0(b, m) {
   const [k, o] = b.split(':'); if (m) m.used = b; S.pref.点选++

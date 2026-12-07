@@ -4,9 +4,11 @@
 跑的时候一步一步往外推（SSE），网页上的画布能实时看到走到哪一步。
 """
 import json
+import os
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
@@ -29,7 +31,10 @@ def cfg(thread):
 def show(m):
     """把图里的消息转成网页要显示的样子；工具结果和系统核对提示不给顾客看。"""
     if isinstance(m, HumanMessage):
-        return None if m.content.startswith("【系统核对】") else {"id": m.id, "who": "me", "text": m.content}
+        if m.content.startswith("【系统核对】"):
+            return None
+        return {"id": m.id, "who": "me", "text": "" if m.content == brain.PH else m.content,
+                "media": m.additional_kwargs.get("media") or [], "seen": m.additional_kwargs.get("seen") or []}
     if isinstance(m, AIMessage) and not m.tool_calls and (m.content or m.additional_kwargs.get("card")):
         return {"id": m.id, "who": m.additional_kwargs.get("from", "ai"), "text": m.content.strip(), "card": m.additional_kwargs.get("card")}
     return None
@@ -68,8 +73,13 @@ async def run(thread, inp):
 # ---------------- 顾客 ----------------
 class Say(BaseModel):
     thread: str
-    text: str
+    text: str = ""
     cust: str = "c1"
+    media: list = []          # [{"url": "/files/xx.jpg", "kind": "image" | "video"}]
+
+
+def said_msg(b):
+    return HumanMessage(b.text.strip() or brain.PH, additional_kwargs={"media": b.media} if b.media else {})
 
 
 class Tap(BaseModel):
@@ -99,14 +109,35 @@ async def quiet(thread):
 async def chat(b: Say):
     c = held(b.thread)
     if c:
-        m = HumanMessage(b.text)
-        append(b.thread, m)
-        c["extra"].append({"t": b.text, "ref": "m:" + (G.get_state(cfg(b.thread)).values["messages"][-1].id), "isNew": 1})
+        append(b.thread, said_msg(b))
+        c["extra"].append({"t": b.text.strip() or f"发了 {len(b.media)} 个图片/视频", "ref": "m:" + (G.get_state(cfg(b.thread)).values["messages"][-1].id),
+                           "isNew": 1, "media": [x["url"] for x in b.media], "kind": "video" if any(x["kind"] == "video" for x in b.media) else "image"})
         c["fresh"].append("补充")
         return await quiet(b.thread)
     if G.get_state(cfg(b.thread)).interrupts:           # 确认卡还停着，顾客却打字：当作没点、改说别的
-        return await run(b.thread, Command(resume={"ok": False, "text": b.text}))
-    return await run(b.thread, {"messages": [HumanMessage(b.text)], "cust": b.cust, "thread": b.thread, "checked": 0})
+        return await run(b.thread, Command(resume={"ok": False, "msg": said_msg(b)}))
+    return await run(b.thread, {"messages": [said_msg(b)], "cust": b.cust, "thread": b.thread, "checked": 0})
+
+
+# ---------------- 上传图片视频 ----------------
+KIND = {"jpg": "image", "jpeg": "image", "png": "image", "webp": "image", "gif": "image", "mp4": "video", "mov": "video", "webm": "video"}
+LIMIT = {"image": 10, "video": 50}   # MB
+
+
+@api.post("/api/upload")
+async def upload(req: Request, name: str):
+    """网页直接把文件内容 POST 过来（?name=原文件名），存到 uploads，返回网址。"""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    kind = KIND.get(ext)
+    if not kind:
+        raise HTTPException(400, "只收图片（jpg/png/webp/gif）和视频（mp4/mov/webm）")
+    data = await req.body()
+    if len(data) > LIMIT[kind] * 1024 * 1024:
+        raise HTTPException(413, f"{'图片' if kind == 'image' else '视频'}不能超过 {LIMIT[kind]} MB")
+    os.makedirs(world.UP, exist_ok=True)
+    fn = f"{int(time.time() * 1000)}-{len(os.listdir(world.UP))}.{ext}"
+    open(os.path.join(world.UP, fn), "wb").write(data)
+    return {"url": "/files/" + fn, "kind": kind, "name": name}
 
 
 @api.post("/api/confirm")
@@ -245,11 +276,13 @@ def reset():
 
 # ---------------- 网页 ----------------
 # 打包好的网页（web-art/dist）由同一个服务提供，开一个程序就能用
-import os  # noqa: E402
-
 from fastapi.responses import FileResponse  # noqa: E402
 
 DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web-art", "dist", "index.html")
+
+
+os.makedirs(world.UP, exist_ok=True)
+api.mount("/files", StaticFiles(directory=world.UP), name="files")
 
 
 @api.get("/favicon.ico")

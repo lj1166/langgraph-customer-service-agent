@@ -100,5 +100,27 @@ evs = sse(f"/api/cases/{cid}/decide", {"decision": "已解答", "why": "已说�
 expect("决定发给顾客", any(m["who"] == "staff" and "已解答" in m["text"] for m in done(evs)["messages"]))
 expect("结案", C.post(f"/api/cases/{cid}/close", json={"keep": "存为新知识"}).json()["st"] == "已结案")
 
+print("■ 图片视频：上传、看图回答、认不出不猜、带进交接卡")
+C.post("/api/reset")
+import brain  # noqa: E402
+brain.see = lambda path: "指示灯：红灯常亮" if "light" in open(path, "rb").read()[:20].decode("latin1") else "其他"
+up = C.post("/api/upload?name=a.jpg", content=b"light-fake-jpg-bytes").json()
+expect("上传返回网址", up["url"].startswith("/files/") and up["kind"] == "image")
+expect("网址能打开", C.get(up["url"]).content == b"light-fake-jpg-bytes")
+expect("不收别的文件", C.post("/api/upload?name=a.exe", content=b"x").status_code == 400)
+d = done(sse("/api/chat", {"thread": "a6", "text": "", "media": [up]}))
+me = [m for m in d["messages"] if m["who"] == "me"][-1]
+expect("顾客消息带图、看图结果，占位字不显示", me["media"] == [up] and me["seen"] == ["指示灯：红灯常亮"] and me["text"] == "")
+expect("过程里有“看图”一步", any("看图：指示灯：红灯常亮" in x["d"] for x in d["steps"]))
+expect("按看图结果查到指示灯资料作答", "WAN" in d["messages"][-1]["text"] or "网线" in d["messages"][-1]["text"])
+box = C.post("/api/upload?name=b.jpg", content=b"box-fake").json()
+d = done(sse("/api/chat", {"thread": "a6", "text": "", "media": [box]}))
+expect("认不出的图不猜，请顾客说明或转人工", "看不出来" in d["messages"][-1]["text"])
+vid = C.post("/api/upload?name=c.mp4", content=b"video-fake").json()
+expect("视频能传", vid["kind"] == "video")
+sse("/api/chat", {"thread": "a6", "text": "我要找人工", "media": [vid]})
+cs = C.get("/api/cases").json()[0]
+expect("交接卡带上图（含 AI 看图结论）和视频", any(f["k"] == "顾客发的图" and "红灯常亮" in f["v"] for f in cs["facts"]) and any(f["k"] == "顾客发的视频" for f in cs["facts"]))
+
 print(f"\n{ok_n} 项通过，{bad_n} 项没过")
 sys.exit(1 if bad_n else 0)

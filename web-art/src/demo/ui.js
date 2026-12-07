@@ -4,7 +4,7 @@ import * as E from './engine.js'
 import { S, start, startReturn, pickSlot, handoff, uid, ai } from './engine.js'
 import * as L from './live.js'
 export * from './engine.js'
-export { live } from './live.js'
+export { live, upload } from './live.js'
 // 有后端就走真流程，没有（离线双击打开）就走演示引擎
 const pick2 = (name, demo) => (...a) => (L.live.on ? L[name] : demo)(...a)
 export const say = pick2('say', E.say)

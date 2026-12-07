@@ -16,7 +16,7 @@
           <div v-if="m.who == 'ai' || m.who == 'staff'" class="av" :class="m.who"><ArtSvgIcon :icon="m.who == 'ai' ? 'ri:sparkling-2-fill' : 'ri:user-smile-fill'" /></div>
           <div class="bd"><small v-if="m.who == 'staff'" class="wn">人工客服 小周</small>
             <div class="b" :class="[{ small: m.small, card: ['confirm', 'relay', 'steps', 'rec', 'result', 'plan'].includes(m.type) }]">
-              <template v-if="m.type == 'text'"><TypeText v-if="m.who == 'ai'" :text="m.text" :ts="m.ts" /><template v-else>{{ m.text }}</template><div v-if="m.src" class="src"><a @click="showSrc(m)"><ArtSvgIcon icon="ri:links-line" />{{ m.src }}</a><a v-if="m.kid && !m.un" @click="unsolved(m)">没解决</a></div><div v-if="m.btn" class="acts"><button v-for="b in m.btn" :key="b" class="pri" :disabled="!!m.used" @click="go(b, m)">{{ b.split(':')[0] }}</button></div></template>
+              <template v-if="m.type == 'text'"><div v-if="m.media && m.media.length" class="md"><template v-for="x in m.media" :key="x.url"><img v-if="x.kind == 'image'" :src="x.url" @click="pic = x" /><video v-else :src="x.url" controls preload="metadata"></video></template></div><TypeText v-if="m.who == 'ai'" :text="m.text" :ts="m.ts" /><template v-else>{{ m.text }}</template><div v-if="m.src" class="src"><a @click="showSrc(m)"><ArtSvgIcon icon="ri:links-line" />{{ m.src }}</a><a v-if="m.kid && !m.un" @click="unsolved(m)">没解决</a></div><div v-if="m.btn" class="acts"><button v-for="b in m.btn" :key="b" class="pri" :disabled="!!m.used" @click="go(b, m)">{{ b.split(':')[0] }}</button></div></template>
               <div v-else-if="m.type == 'decision'" class="decb"><ArtSvgIcon icon="ri:chat-check-fill" />{{ m.text }}</div>
               <template v-else-if="m.type == 'plan'"><b>你问了 {{ m.items.length }} 件事，我一件件来</b><ul class="plan"><li v-for="i in m.items" :key="i.t" :class="{ ok: i.ok }"><em><ArtSvgIcon v-if="i.ok" icon="ri:check-line" /></em>{{ i.t }}</li></ul></template>
               <template v-else-if="m.type == 'steps'"><b>{{ m.text }}</b><div class="sp"><i v-for="(s, k) in m.steps" :key="k" :class="{ on: k <= m.at_ }"></i></div><p class="st">第 {{ m.at_ + 1 }} 步　{{ m.steps[m.at_].t }}</p><Shot :s="m.steps[m.at_].s" :b="m.steps[m.at_].b" @zoom="zoom = m.steps[m.at_]" />
@@ -34,18 +34,23 @@
                 <div v-for="(f, i) in c.facts" :key="i" class="rr" :class="{ ed: f.ed && !m.off }" :data-rl="i" @click="f.ed && !m.off && (editing = m.id + i)"><span>{{ f.k }}</span><input v-if="editing == m.id + i" v-model="f.v" autofocus @blur="editing = ''" @keyup.enter="editing = ''" /><b v-else>{{ f.v }}<ArtSvgIcon v-if="f.ed && !m.off" icon="ri:pencil-line" /></b></div></template>
                 <input v-if="m.add && !m.off" v-model="m.addt" class="addi" placeholder="写一句，回车加上" @keyup.enter="addLine(m)" />
                 <div v-if="!m.off" class="acts"><button class="pri" data-act="relay" @click="emit('handoff', m)">对，转过去</button><button @click="m.add = !m.add">补充一句</button></div><div v-else class="fin"><ArtSvgIcon icon="ri:check-double-line" />已转告</div></template>
-            </div></div>
+            </div><small v-if="seenOk(m).length" class="seen"><ArtSvgIcon icon="ri:eye-line" />AI 看图：<b>{{ seenOk(m).join('；') }}</b>· 仅供参考</small></div>
         </div>
         <div v-if="S.status" class="m ai"><div class="av ai sp1"><ArtSvgIcon icon="ri:sparkling-2-fill" /></div><div class="bd"><div class="b think"><i></i><i></i><i></i>{{ S.status }}</div></div></div>
       </div>
-      <footer class="pf"><div class="inp"><input id="say" v-model="txt" placeholder="直接说你的问题" @keyup.enter="send" /><button :disabled="!txt.trim()" @click="send"><ArtSvgIcon icon="ri:arrow-up-line" /></button></div></footer>
+      <footer class="pf">
+        <div v-if="files.length" class="att"><div v-for="(f, i) in files" :key="f.url" class="th"><img v-if="f.kind == 'image'" :src="f.url" /><span v-else><ArtSvgIcon icon="ri:video-line" />视频</span><i v-if="f.busy" class="ld"></i><b @click="files.splice(i, 1)">×</b></div></div>
+        <div class="inp"><label class="up" title="发图片或视频"><ArtSvgIcon icon="ri:image-add-line" /><input id="pick" type="file" accept="image/*,video/*" multiple hidden @change="attach" /></label><input id="say" v-model="txt" :placeholder="files.length ? '说说是什么情况（可不填）' : '直接说你的问题'" @keyup.enter="send" /><button :disabled="(!txt.trim() && !files.length) || files.some((f) => f.busy)" @click="send"><ArtSvgIcon icon="ri:arrow-up-line" /></button></div>
+      </footer>
     </div>
+    <ElDialog :model-value="!!pic" width="640" title="顾客发的图" append-to-body @close="pic = null"><img v-if="pic" :src="pic.url" style="width: 100%; border-radius: 8px" /></ElDialog>
     <ElDialog :model-value="!!zoom" width="620" :title="zoom?.t" append-to-body @close="zoom = null"><Shot v-if="zoom" :s="zoom.s" :b="zoom.b" big /></ElDialog>
     <ElDialog :model-value="!!src" width="460" title="这句话的依据" append-to-body @close="src = null"><div v-if="src"><b>{{ src.t }}</b><p style="margin: 10px 0">{{ src.a }}</p><ElTag type="info">{{ src.src }}</ElTag></div></ElDialog>
   </div>
 </template>
 <script setup lang="ts">
-  import { S, SHOP, PRODUCTS, say, go0, caseOf, confirmOp, confirmCard, pick, doRec, startRun, startReturn, pickSlot, handoff, noteDiff, noteUnsolved } from '@/demo/ui.js'
+  import { S, SHOP, PRODUCTS, say, go0, live as LIVE, upload, push, caseOf, confirmOp, confirmCard, pick, doRec, startRun, startReturn, pickSlot, handoff, noteDiff, noteUnsolved } from '@/demo/ui.js'
+  import { ElMessage } from 'element-plus'
   import TypeText from './TypeText.vue'
   import DeviceArt from './DeviceArt.vue'
   import Shot from './Shot.vue'
@@ -63,7 +68,27 @@
   const go = (b: string, m?: any) => go0(b, m)
   const entry = (t: string) => { S.track.点首页入口++; say(t) }
   const entryOrder = (b: string) => { S.track.点首页入口++; go0(b) }
-  const send = () => { const t = txt.value; txt.value = ''; say(t) }
+  const files = ref<any[]>([]), pic = ref<any>(null)
+  const seenOk = (m: any) => (m.seen || []).filter((x: string) => /^(指示灯|设置页)[:：]/.test(x)).map((x: string) => x.replace(/^(指示灯|设置页)[:：]\s*/, ''))
+  // 选了图片视频：先显示缩略图，同时传到后端
+  const attach = async (e: Event) => {
+    const el = e.target as HTMLInputElement
+    for (const f of Array.from(el.files || []).slice(0, 4 - files.value.length)) {
+      const kind = f.type.startsWith('video') ? 'video' : 'image'
+      const it = reactive<any>({ url: URL.createObjectURL(f), kind, busy: LIVE.on })
+      files.value.push(it)
+      if (LIVE.on) upload(f).then((r: any) => Object.assign(it, { url: r.url, busy: false })).catch((err: any) => { files.value.splice(files.value.indexOf(it), 1); ElMessage.warning(err.message) })
+    }
+    el.value = ''
+  }
+  const send = () => {
+    const t = txt.value, md = files.value.map((f) => ({ url: f.url, kind: f.kind }))
+    if (!t.trim() && !md.length) return
+    txt.value = ''; files.value = []
+    if (LIVE.on || !md.length) return say(t, md)
+    push('me', 'text', { text: t, media: md })   // 离线演示：只显示，不识图
+    push('ai', 'text', { text: '离线演示看不了图。用后端打开页面，就能认指示灯照片和设置页截图。', small: true })
+  }
   const next = (m: any) => { S.pref.看图++; if (m.at_ < m.steps.length - 1) m.at_++; else m.fin = 1 }
   const recPick = (m: any, k: any, x: string) => { m.f[k] = x; S.pref.点选++; if (Object.values(m.f).every(Boolean)) doRec(m) }
   const addLine = (m: any) => { if (m.addt) caseOf(m.cid).facts.push({ k: '补充', v: m.addt, src: '顾客', ref: 'm:' + m.id, ed: 1 }); m.add = 0; m.addt = '' }
@@ -113,6 +138,11 @@
   .rr { display: flex; gap: 10px; padding: 6px 2px; font-size: 12.5px; border-bottom: 1px solid #f0f3fb; span { flex-shrink: 0; width: 68px; color: #6b7894; } b { font-weight: 500; .art-svg-icon { margin-left: 5px; color: var(--p); } } &.ed { cursor: pointer; border-radius: 6px; &:hover { background: #f3f7ff; } } }
   .rr input, .addi { width: 100%; padding: 4px 8px; font-size: 12.5px; background: #fff; border: 1px solid #b9caf8; border-radius: 8px; outline: none; } .addi { margin-top: 8px; }
   .decb { display: flex; gap: 8px; color: #0b5f55; .art-svg-icon { flex-shrink: 0; margin-top: 4px; font-size: 16px; } }
+  .md { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px -4px 4px; img, video { width: 120px; height: 90px; object-fit: cover; cursor: zoom-in; background: #0002; border-radius: 10px; } video { width: 180px; height: 110px; cursor: auto; } }
+  .seen { display: flex; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 4px; font-size: 11px; color: #8a93a8; b { font-weight: 600; color: #4f7bf7; } }
+  .att { display: flex; gap: 8px; padding: 0 2px 8px; .th { position: relative; display: grid; place-items: center; width: 54px; height: 54px; overflow: hidden; font-size: 11px; color: #5a6480; background: #eef1f8; border-radius: 10px; img { width: 100%; height: 100%; object-fit: cover; } span { display: grid; place-items: center; gap: 2px; } b { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 16px; height: 16px; font-size: 12px; color: #fff; cursor: pointer; background: #0008; border-radius: 50%; } .ld { position: absolute; inset: 0; background: #fff8 linear-gradient(90deg, transparent, #fff, transparent) 0 0 / 200% 100%; animation: shimmer 1s linear infinite; } } }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  .up { display: grid; flex-shrink: 0; place-items: center; width: 30px; height: 30px; margin: 0 4px 0 -8px; font-size: 19px; color: #6b7590; cursor: pointer; border-radius: 50%; &:hover { color: var(--p); background: #e6ecfd; } }
   .pf { flex-shrink: 0; padding: 10px 14px 16px; background: #fff; .inp { display: flex; align-items: center; padding: 4px 4px 4px 16px; background: #f1f4fc; border: 1.5px solid transparent; border-radius: 24px; transition: 0.2s; &:focus-within { background: #fff; border-color: var(--p); box-shadow: 0 0 0 4px #4f7bf71f; } input { flex: 1; min-width: 0; height: 36px; font-size: 13.5px; color: #1d2740; background: none; border: 0; outline: none; } button { display: grid; place-items: center; width: 36px; height: 36px; font-size: 18px; color: #fff; cursor: pointer; background: linear-gradient(125deg, #3f6df3, #6a8cff); border: 0; border-radius: 50%; transition: 0.2s; &:disabled { cursor: default; background: #c8d3ee; } } } }
   @keyframes pop { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
   @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgb(120 160 255 / 25%); } }

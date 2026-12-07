@@ -33,7 +33,8 @@ PROMPT = f"""你是「{SHOP}」网店的客服，店里卖家用路由器和全�
 5. 订单号、金额、天数、办理单号只能照原样写，不能自己编。办理要等系统出确认卡和结果，不要自己说“已经办好”。
 6. 一句话里有几件事就逐件处理，每件都要答到。
 7. 破例、赔偿、争议、说法对不上、顾客要人工，调用 transfer_to_human。
-8. 回答简短，先给结论。"""
+8. 回答简短，先给结论。
+9. 顾客发了图：系统看图的结果在【顾客发的图片视频】里。要按【参考资料】说清这代表什么、顾客接下来怎么做，别只复述看到了什么；资料里查不到这种情况就照第 3 条办。"""
 
 
 def model_name():
@@ -47,6 +48,41 @@ def think(messages, ctx=""):
 
 
 _cache = {}
+
+# ---------------- 看图（限定场景） ----------------
+PH = "（发了图片或视频）"   # 顾客只发图不打字时，消息里放这句占位，不给顾客看
+LOOK = """你只认两类图，按格式回一行，不推测原因、不给建议：
+1. 路由器指示灯照片：回「指示灯：颜色＋常亮或闪烁」，例：指示灯：红灯常亮
+2. 路由器设置页或手机 App 截图：抄出页面上显示的状态文字，回「设置页：……」，例：设置页：外网状态 未连接
+3. 其他图（看不清、不是路由器、商品外观、包装、损坏照片等）：只回「其他」"""
+
+
+def see(path):
+    """只认指示灯照片和设置页截图，其他一律“其他”。没配模型返回空，表示系统没看。"""
+    if not os.getenv("MODEL_API_KEY"):
+        return ""
+    import base64
+    import mimetypes
+    from langchain_openai import ChatOpenAI
+    if "v" not in _cache:
+        _cache["v"] = ChatOpenAI(model=os.getenv("VISION_MODEL", "glm-4v-flash"), base_url=os.getenv("MODEL_BASE_URL"),
+                                 api_key=os.getenv("MODEL_API_KEY"), temperature=0.1, timeout=60)
+    mt = mimetypes.guess_type(path)[0] or "image/jpeg"
+    b64 = base64.b64encode(open(path, "rb").read()).decode()
+    r = _cache["v"].invoke([HumanMessage(content=[{"type": "text", "text": LOOK}, {"type": "image_url", "image_url": {"url": f"data:{mt};base64,{b64}"}}])])
+    t = (r.content or "").strip().splitlines()
+    t = t[0].strip("「」 ") if t else "其他"
+    return t[:60] if re.match(r"(指示灯|设置页)[:：]", t) else "其他"
+
+
+def useful(seen):
+    return [x for x in (seen or []) if re.match(r"(指示灯|设置页)[:：]", x or "")]
+
+
+def words(m):
+    """一条顾客消息“说了什么”：打的字＋系统看图认出的内容。"""
+    t = "" if m.content == PH else m.content
+    return " ".join([t] + useful(m.additional_kwargs.get("seen"))).strip()
 
 
 def _llm():
@@ -94,6 +130,7 @@ def intents(t):
 def _last_human(messages):
     """取顾客最近说的话；若上一轮是客服在追问（哪一单/什么时间），把两句拼起来理解。"""
     hs = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")]
+    messages = [HumanMessage(words(m), id=m.id) if isinstance(m, HumanMessage) else m for m in messages]
     if not hs:
         return ""
     i = hs[-1]

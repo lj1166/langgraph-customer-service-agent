@@ -180,5 +180,22 @@ brain.think = real
 cs = world.W["cases"][0] if world.W["cases"] else {}
 expect("交接卡对上 R1002、意图是退货、标题是否破例退货", cs.get("order") == "R1002" and cs.get("intent") == "return" and cs.get("title") == "是否破例退货")
 
+scene("AI 先问要不要转人工、顾客只回“转人工”：系统往回看，交接卡照样对上订单和退货")
+once = [0]
+
+
+def ask_first(messages, ctx=""):
+    once[0] += 1
+    if once[0] == 1:
+        return AIMessage("全屋套装签收 10 天，已过 7 天退货期，我不能直接办。需要帮你转人工吗？")
+    return real(messages, ctx)
+
+
+brain.think = ask_first
+c = Chat().say("全屋套装我要退货").say("转人工")
+brain.think = real
+cs = world.W["cases"][0] if world.W["cases"] else {}
+expect("交接卡对上 R1002、标题是否破例退货", cs.get("order") == "R1002" and cs.get("title") == "是否破例退货")
+
 print(f"\n{ok_n} 项通过，{bad_n} 项没过（模型：{brain.model_name()}）")
 sys.exit(1 if bad_n else 0)
