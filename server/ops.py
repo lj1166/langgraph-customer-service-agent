@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import library
+import vec
 import world
 
 FILE = os.getenv("OPS_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ops.json"))
@@ -114,13 +115,7 @@ def track(delta):
 
 # ---------------- 需求卡 ----------------
 def _sim(a, b):
-    """两句话像不像：有向量用向量，没有用说法重合度。"""
-    if world._embedder():
-        try:
-            va, vb = world._vecs([a, b])
-            return world._cos(va, vb)
-        except Exception:
-            pass
+    """两句话像不像（没配模型时的兜底，只看说法重合度）。"""
     return world._score(a, b)
 
 
@@ -211,17 +206,35 @@ def prepare(n):
         _draft(n)
 
 
+def _basis(words):
+    """在还没收进知识库的资料段落里找最贴的一段：向量库能用就按意思查，否则按说法重合度。"""
+    raw = library.raw()
+    if not raw:
+        return None, 0
+    if vec.on():
+        try:
+            left = {r["src"]: r for r in raw}
+            best, score = None, 0
+            for w in words:
+                for h in vec.search_chunks(w, limit=12):
+                    if h["cite"] in left and h["score"] > score:
+                        best, score = left[h["cite"]], h["score"]
+            return best, score
+        except Exception:
+            pass
+    best = max(raw, key=lambda r: max(_sim(w, r["t"] + "：" + r["x"]) for w in words))
+    return best, max(_sim(w, best["t"] + "：" + best["x"]) for w in words)
+
+
 def _draft(n):
     """去原始资料里找依据，找到才让 AI 照原文拟一条；找不到留空。"""
     words = "；".join(n["words"][:5])
-    raw = library.raw()
-    best = max(raw, key=lambda r: max(_sim(w, r["t"] + "：" + r["x"]) for w in n["words"][:5]), default=None)
-    score = max(_sim(w, best["t"] + "：" + best["x"]) for w in n["words"][:5]) if best else 0
-    if score < (0.5 if world._embedder() else 0.15):
+    best, score = _basis(n["words"][:5])
+    if score < (0.5 if vec.on() else 0.15):
         n.update(draft=None, by="没有可用依据，答案留空", busy=False)
         save()
         return
-    d = _llm_json(f"下面是产品手册原文（{best['src']}）：\n{best['x']}\n\n顾客问过：{words}\n"
+    d = _llm_json(f"下面是资料原文（{best['src']}）：\n{best['x']}\n\n顾客问过：{words}\n"
                   "只根据原文写一条客服知识，不许加原文没有的内容。只回 JSON："
                   "{\"t\": \"标题，不超过 12 个字\", \"a\": \"答案，先结论再步骤，不超过 120 字\"}") or {}
     n["draft"] = {"t": d.get("t") or best["t"], "a": d.get("a") or best["x"], "src": best["src"],

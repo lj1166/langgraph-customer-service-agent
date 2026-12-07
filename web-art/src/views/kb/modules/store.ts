@@ -13,10 +13,11 @@ export const CAT_ICON: Record<string, [string, string]> = {
 }
 export const cats = computed(() => [...K.CATS, ...new Set(S.kb.map(catOf).filter((c: string) => !K.CATS.includes(c)))])
 
-export const st = reactive<{ stats: Record<string, any>; docs: any[]; edit: any; fresh: string }>({ stats: {}, docs: [], edit: null, fresh: '' })
+export const st = reactive<{ stats: Record<string, any>; docs: any[]; edit: any; fresh: string; vec: any }>({ stats: {}, docs: [], edit: null, fresh: '', vec: null })
 
 export async function loadStats() { if (live.on) try { st.stats = await L.kbStats() } catch {} }
-export async function loadDocs() { if (live.on) try { st.docs = await L.docList() } catch {} }
+export async function loadDocs() { if (live.on) try { st.docs = await L.docList() } catch {} ; loadVec() }
+export async function loadVec() { if (live.on) try { st.vec = await L.vecInfo() } catch {} }
 export const statOf = (id: string) => st.stats[id] || { use: 0, good: 0, un: 0, diff: 0, last: '', qs: [], days: [0, 0, 0, 0, 0, 0, 0] }
 
 const blank = () => ({ id: '', t: '', a: '', src: '', cat: '使用设置', asks: [] as string[], steps: [] as any[], on: true, hist: [] })
@@ -28,7 +29,7 @@ export async function saveEdit(f: any) {
   const r: any = await K.save(f)
   st.edit = null; st.fresh = r.id; setTimeout(() => (st.fresh = ''), 2400)
   ElMessage.success(f.id ? '改好了，顾客下一句就按新的答' : '加好了，顾客现在就能问到')
-  loadDocs()
+  loadDocs(); setTimeout(loadVec, 2500)   // 向量库在后台重算这一条，稍后再取一次状态
   return r
 }
 export const pendingChunks = computed(() => st.docs.reduce((n, d) => n + d.chunks.filter((c: any) => !c.kid).length, 0))

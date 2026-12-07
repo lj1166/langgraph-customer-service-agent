@@ -6,6 +6,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -23,10 +24,12 @@ import brain
 import library
 import ops
 import runlog
+import vec
 import world
 from graph import NODES, build
 
 G = build()
+threading.Thread(target=vec.sync_all, daemon=True).start()     # 启动时核对一遍向量库：缺的补上，多的删掉
 api = FastAPI(title="客服智能体平台")
 api.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -475,6 +478,7 @@ def save_kb():
     if KB_FILE:
         os.makedirs(os.path.dirname(KB_FILE), exist_ok=True)
         json.dump(world.W.live["kb"], open(KB_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    threading.Thread(target=vec.sync_all, daemon=True).start()     # 知识改了，向量库跟着改（只重算改了的那几条）
 
 
 @api.get("/api/kb")
@@ -638,9 +642,44 @@ def kb_asked():
 
 
 # ---------------- 资料库 ----------------
+def _view(d):
+    v = library.view(d)
+    for c in v["chunks"]:
+        c["vec"] = vec.stored(d["id"], c["i"], c["t"] + "\n" + c["x"])
+    return v
+
+
+def _resync():
+    """资料变了：把段落同步进向量库（只算改了的）。出错不挡上传，网页上能看到哪些段还没入库。"""
+    vec.sync_all()
+
+
 @api.get("/api/docs")
 def docs():
-    return [library.view(d) for d in library.D["docs"]]
+    return [_view(d) for d in library.D["docs"]]
+
+
+@api.get("/api/vec")
+def vec_info():
+    """向量数据库现在的状态：连没连上、存了多少条知识和段落、向量多少维。"""
+    return vec.info()
+
+
+@api.post("/api/vec/sync")
+def vec_sync():
+    r = vec.sync_all()
+    return {**vec.info(), "sync": r}
+
+
+@api.get("/api/docs/search")
+def doc_search(q: str, n: int = 8):
+    """在全部资料段落里按意思找（向量检索）。"""
+    if not q.strip():
+        return []
+    if not vec.on():
+        raise HTTPException(503, vec.info()["err"] or "向量库不能用")
+    have = library.kb_by_cite()
+    return [{**h, "kid": (have.get(h["cite"]) or {}).get("id")} for h in vec.search_chunks(q, max(1, min(20, n)))]
 
 
 @api.post("/api/docs")
@@ -650,7 +689,9 @@ async def doc_add(req: Request, name: str):
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(413, "文件不能超过 20 MB")
     try:
-        return library.view(await asyncio.to_thread(library.add, name, data))
+        d = await asyncio.to_thread(library.add, name, data)
+        await asyncio.to_thread(_resync)
+        return _view(d)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -676,7 +717,8 @@ def doc_split(did: str, b: Split):
     d.update(by="para" if b.by == "para" else "title", size=max(80, min(1200, b.size)))
     library.chunk(d)
     library.save()
-    return library.view(d)
+    _resync()
+    return _view(d)
 
 
 @api.delete("/api/docs/{did}")
@@ -684,6 +726,7 @@ def doc_del(did: str):
     _doc(did)
     library.D["docs"] = [x for x in library.D["docs"] if x["id"] != did]
     library.save()
+    _resync()
     return {"ok": True}
 
 

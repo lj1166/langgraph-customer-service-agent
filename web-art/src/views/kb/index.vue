@@ -4,7 +4,13 @@
     <div class="hero">
       <div class="tt">
         <div class="lg"><ArtSvgIcon icon="ri:book-shelf-line" /></div>
-        <div><h2>知识库</h2><p>客服回答只能用这里的知识；改完马上生效，顾客下一句就按新的答。资料来自上传的手册，AI 照原文拟稿、人看过才收录。</p></div>
+        <div><h2>知识库</h2><p>客服回答只能用这里的知识；改完马上生效，顾客下一句就按新的答。资料来自上传的手册，AI 照原文拟稿、人看过才收录。</p>
+          <div v-if="live.on && st.vec" class="vs" :class="{ bad: !st.vec.ok || !st.vec.model }" data-act="vec">
+            <i /><b>向量数据库 {{ st.vec.engine }}</b>
+            <template v-if="st.vec.ok && st.vec.model"><span>已连接，数据存在本机磁盘</span><span>知识 {{ st.vec.kb }} 条</span><span>资料段落 {{ st.vec.chunks }} 段</span><span v-if="st.vec.dim">{{ st.vec.dim }} 维</span><a :href="st.vec.url + '/dashboard'" target="_blank">打开向量库控制台<ArtSvgIcon icon="ri:external-link-line" /></a></template>
+            <span v-else>{{ st.vec.err || '不能用' }}，检索先只看说法重合度</span>
+          </div>
+        </div>
         <div class="ac"><ElButton size="large" data-act="to-docs" @click="tab = '原始资料'"><ArtSvgIcon icon="ri:upload-2-line" class="mr-1" />上传资料</ElButton><ElButton type="primary" size="large" data-act="new" @click="openEdit()"><ArtSvgIcon icon="ri:add-line" class="mr-1" />新建知识</ElButton></div>
       </div>
       <div class="kp">
@@ -26,7 +32,7 @@
   import Docs from './modules/Docs.vue'
   import Probe from './modules/Probe.vue'
   import Editor from './modules/Editor.vue'
-  import { st, openEdit, loadStats, loadDocs, pendingChunks, allChunks } from './modules/store'
+  import { st, openEdit, loadStats, loadDocs, loadVec, pendingChunks, allChunks } from './modules/store'
   defineOptions({ name: 'Kb' })
   const TABS = [['知识条目', 'ri:file-list-3-line'], ['原始资料', 'ri:folder-open-line'], ['检索测试', 'ri:flask-line']]
   const route = useRoute()
@@ -54,7 +60,7 @@
     if (route.query.ask) { tab.value = '知识条目'; openEdit(null, String(route.query.ask)); nextTick(() => items.value?.probe(String(route.query.ask))) }
     else if (route.query.open) { const k = S.kb.find((x: any) => x.id === route.query.open); if (k) openEdit(k) }
   })
-  const timer = setInterval(() => live.on && loadStats(), 15000)
+  const timer = setInterval(() => live.on && (loadStats(), loadVec()), 15000)
   onUnmounted(() => clearInterval(timer))
 </script>
 <style scoped lang="scss">
@@ -62,6 +68,10 @@
   .hero { padding: 22px 24px 18px; margin: 4px 0 14px; background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--theme-color) 12%, var(--default-box-color)) 0%, var(--default-box-color) 55%), var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 22px;
     .tt { display: flex; gap: 16px; align-items: center; > div:nth-child(2) { flex: 1; min-width: 0; } h2 { margin: 0; font-size: 24px; color: var(--art-gray-900); } p { max-width: 720px; margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: var(--art-gray-600); } .ac { display: flex; gap: 10px; } }
     .lg { display: grid; flex-shrink: 0; place-items: center; width: 56px; height: 56px; font-size: 28px; color: #fff; background: linear-gradient(135deg, #7f9dff, #4f7bf7); border-radius: 18px; box-shadow: 0 12px 24px -12px #4f7bf7; } }
+  .vs { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--art-gray-600);
+    i { width: 8px; height: 8px; background: #19b37d; border-radius: 50%; box-shadow: 0 0 0 4px #19b37d26; } b { font-weight: 600; color: var(--art-gray-800); }
+    a { display: inline-flex; gap: 3px; align-items: center; color: var(--theme-color); text-decoration: none; &:hover { text-decoration: underline; } }
+    &.bad { i { background: #e8603c; box-shadow: 0 0 0 4px #e8603c26; } } }
   .kp { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 18px; }
   .k { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 16px; transition: 0.2s; &.lk { cursor: pointer; &:hover { border-color: var(--el-color-primary-light-5); transform: translateY(-2px); } }
     .ki { display: grid; flex-shrink: 0; place-items: center; width: 40px; height: 40px; font-size: 20px; border-radius: 13px; }

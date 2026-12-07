@@ -237,6 +237,10 @@ export async function docAdd(file) {
 }
 export const docSplit = (id, by, size) => j(`/docs/${id}/split`, { by, size })
 export const docDraft = (id, i) => j(`/docs/${id}/draft`, { i })
+// 向量数据库（Qdrant）：状态、手动同步、在资料里按意思搜
+export const vecInfo = () => j('/vec')
+export const vecSync = () => j('/vec/sync', {})
+export const docSearch = (q, n = 8) => j('/docs/search?q=' + encodeURIComponent(q) + '&n=' + n)
 export async function docDel(id) { const r = await fetch(API + '/docs/' + id, { method: 'DELETE' }); if (!r.ok) throw new Error(await r.text()) }
 
 // ---- 页面埋点：每几秒把新增的次数报给后端（所有窗口合起来算，看板用） ----

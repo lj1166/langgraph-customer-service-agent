@@ -1,5 +1,4 @@
 """演示用的网店世界：订单、知识库、办理接口、交接卡。全部虚构，放内存里。"""
-import math
 import copy
 import os
 from collections.abc import MutableMapping
@@ -120,8 +119,8 @@ def _score(q, a):
     return round(len(A & B) / len(B) * 0.9, 2) if B else 0.0
 
 
-# 语义检索：有模型密钥就用向量（智谱 embedding-3），向量算一次缓存起来；没有就只用说法重合度
-_vec, _emb = {}, {}
+# 语义检索：向量由模型接口（智谱 embedding-3）算，存在向量数据库 Qdrant 里（见 vec.py）；没有密钥或库连不上就只用说法重合度
+_emb = {}
 
 
 def _embedder():
@@ -130,20 +129,8 @@ def _embedder():
     if "e" not in _emb:
         from langchain_openai import OpenAIEmbeddings
         _emb["e"] = OpenAIEmbeddings(model=os.getenv("EMBED_MODEL", "embedding-3"), base_url=os.getenv("MODEL_BASE_URL"),
-                                     api_key=os.getenv("MODEL_API_KEY"), check_embedding_ctx_length=False)
+                                     api_key=os.getenv("MODEL_API_KEY"), check_embedding_ctx_length=False, chunk_size=32)
     return _emb["e"]
-
-
-def _vecs(texts):
-    miss = [t for t in dict.fromkeys(texts) if t not in _vec]
-    if miss:
-        for t, v in zip(miss, _embedder().embed_documents(miss)):
-            _vec[t] = v
-    return [_vec[t] for t in texts]
-
-
-def _cos(a, b):
-    return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
 
 
 def doc_text(k):
@@ -158,18 +145,24 @@ def upfile(url):
     return os.path.join(UP, os.path.basename(url))
 
 
+def _vec_on():
+    import vec
+    return vec.on()
+
+
 def scores(q, kb=None, cfg=None):
     """每条资料对这句话的两种分数：说法重合度（lex）、语义相似度（vec），以及算不算找到。知识库页“试一下”也用它。"""
     kb = kb if kb is not None else W["kb"]
     cfg = cfg or W["cfg"]
     vs = {}
     on = [k for k in kb if k["on"]]
-    if q.strip() and on and _embedder():
-        try:
-            qv, *dv = _vecs([q] + [doc_text(k) for k in on])
-            vs = {k["id"]: round(_cos(qv, d), 2) for k, d in zip(on, dv)}
-        except Exception:  # 向量接口出问题时退回只用说法重合度
-            vs = {}
+    if q.strip() and on:
+        import vec
+        if vec.on():
+            try:
+                vs = vec.kb_scores(q, on)
+            except Exception:  # 向量库或向量接口出问题时退回只用说法重合度
+                vs = {}
     out = []
     for k in kb:
         lex = max(_score(q, x) for x in k["asks"] + [k["t"]])
@@ -183,7 +176,7 @@ def search(q, kb=None, cfg=None, why=""):
     """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。why 是谁在查，记进运行轨迹。"""
     import runlog
     cfg = cfg or W["cfg"]
-    with runlog.span("search", why=why, q=q, min=cfg["min"], vmin=cfg.get("vmin", 1), topk=cfg["topk"], vector=bool(_embedder())) as e:
+    with runlog.span("search", why=why, q=q, min=cfg["min"], vmin=cfg.get("vmin", 1), topk=cfg["topk"], vector=_vec_on()) as e:
         sc = scores(q, kb, cfg)
         hits = [(max(x["lex"], x["vec"]), x["k"]) for x in sc if x["hit"]]
         e["rows"] = [{"id": x["k"]["id"], "t": x["k"]["t"], "lex": round(x["lex"], 2), "vec": x["vec"], "hit": x["hit"], "on": x["k"]["on"]} for x in sc[:8]]

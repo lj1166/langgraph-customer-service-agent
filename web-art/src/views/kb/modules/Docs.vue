@@ -21,9 +21,20 @@
     </div>
 
     <div v-if="sel" class="rt">
+      <div class="cd sr">
+        <div class="sb"><ArtSvgIcon icon="ri:search-eye-line" /><b>按意思搜资料</b><span>顾客的话转成向量，去向量数据库里找最贴的段落，不用字面一样</span></div>
+        <div class="si"><ElInput v-model="sq" size="large" clearable placeholder="比如：买了半个月坏了还能换吗" data-act="vsearch" @keyup.enter="search" @clear="hits = null" /><ElButton type="primary" size="large" :loading="searching" data-act="vsearch-go" @click="search">搜</ElButton></div>
+        <div v-if="hits" class="hs">
+          <div v-if="!hits.length" class="emp">没搜到</div>
+          <a v-for="h in hits" :key="h.did + h.i" class="hi" :data-hit="h.did + ':' + h.i" @click="jump(h)">
+            <div class="sc"><b>{{ (h.score * 100).toFixed(0) }}</b><i><u :style="{ width: Math.max(0, h.score) * 100 + '%' }" /></i></div>
+            <div class="hx"><div><b>{{ h.t }}</b><small>{{ h.doc }} · {{ h.cite }}</small><em v-if="h.kid" class="ok">已收录</em><em v-else>待收录</em></div><p>{{ h.text.split('\n').slice(1).join(' ') }}</p></div>
+          </a>
+        </div>
+      </div>
       <div class="cd hd">
         <div class="t"><span class="fi big" :style="{ background: kind(sel.name)[1] }">{{ kind(sel.name)[0] }}</span>
-          <div><h3>{{ sel.name }}</h3><p>{{ sel.at }} 上传 · {{ (sel.bytes / 1024).toFixed(1) }} KB · {{ sel.chars }} 字 · 切成 {{ sel.chunks.length }} 段</p></div>
+          <div><h3>{{ sel.name }}</h3><p>{{ sel.at }} 上传 · {{ (sel.bytes / 1024).toFixed(1) }} KB · {{ sel.chars }} 字 · 切成 {{ sel.chunks.length }} 段 · <span class="vq"><ArtSvgIcon icon="ri:database-2-line" />{{ inVec(sel) }}/{{ sel.chunks.length }} 段已存进向量库</span></p></div>
           <ElPopconfirm :title="`删掉《${sel.name}》？已经收进知识库的知识不受影响`" confirm-button-text="删除" cancel-button-text="不删" width="260" @confirm="del"><template #reference><ElButton text type="danger"><ArtSvgIcon icon="ri:delete-bin-line" class="mr-1" />删除资料</ElButton></template></ElPopconfirm>
         </div>
         <div class="ctl">
@@ -39,11 +50,11 @@
       </div>
 
       <TransitionGroup name="fd" tag="div" class="ck">
-        <div v-for="c in sel.chunks" :key="sel.id + c.i + c.t" class="cd cu" :class="{ ok: c.kid }" :data-chunk="c.i">
+        <div v-for="c in sel.chunks" :key="sel.id + c.i + c.t" :id="'ck-' + sel.id + '-' + c.i" class="cd cu" :class="{ ok: c.kid, fl: flash === sel.id + ':' + c.i }" :data-chunk="c.i">
           <div class="ch"><span class="no">{{ c.i + 1 }}</span><div class="nm"><b>{{ c.t }}</b><small>{{ c.cite }} · {{ c.x.length }} 字</small></div>
             </div>
           <p :class="{ open: openI.has(c.i) }" @click="toggle(c.i)">{{ c.x }}</p>
-          <div class="cf"><a v-if="c.kid" class="st ok" @click="openKb(c.kid)"><ArtSvgIcon icon="ri:checkbox-circle-fill" />已收录《{{ title(c.kid) }}》</a>
+          <div class="cf"><span class="vb" :class="{ no: !c.vec }" :title="c.vec ? '这一段的向量已经存进向量数据库，能按意思搜到' : '向量还没存进去（向量库没连上或没配模型）'"><ArtSvgIcon :icon="c.vec ? 'ri:database-2-line' : 'ri:database-line'" />{{ c.vec ? '已入向量库' : '未入向量库' }}</span><a v-if="c.kid" class="st ok" @click="openKb(c.kid)"><ArtSvgIcon icon="ri:checkbox-circle-fill" />已收录《{{ title(c.kid) }}》</a>
             <ElButton v-else size="small" type="primary" plain :loading="drafting === c.i" data-act="draft" @click="draft(c)"><ArtSvgIcon icon="ri:sparkling-2-line" class="mr-1" />拟成知识</ElButton></div>
         </div>
       </TransitionGroup>
@@ -56,9 +67,21 @@
   import * as L from '@/demo/live.js'
   import * as K from '@/demo/kb.js'
   import { ElMessage } from 'element-plus'
-  import { st, loadDocs, openEdit } from './store'
+  import { st, loadDocs, loadVec, openEdit } from './store'
   const selId = ref(''), drag = ref(false), upping = ref(false), splitting = ref(false), drafting = ref(-1), bulk = ref(0)
   const by = ref('title'), size = ref(300), openI = reactive(new Set<number>())
+  const sq = ref(''), hits = ref<any[] | null>(null), searching = ref(false), flash = ref('')
+  const inVec = (d: any) => d.chunks.filter((c: any) => c.vec).length
+  async function search() {
+    if (!sq.value.trim()) return
+    searching.value = true
+    try { hits.value = await L.docSearch(sq.value.trim(), 6) } catch (e: any) { ElMessage.error(K.why(e)) } finally { searching.value = false }
+  }
+  function jump(h: any) {
+    selId.value = h.did; flash.value = h.did + ':' + h.i
+    nextTick(() => { openI.add(h.i); document.getElementById(`ck-${h.did}-${h.i}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) })
+    setTimeout(() => (flash.value = ''), 2600)
+  }
   const sel = computed(() => st.docs.find((d) => d.id === selId.value) || st.docs[0])
   watch(sel, (d) => { if (d) { by.value = d.by; size.value = d.size } openI.clear() }, { immediate: true })
   const done = (d: any) => d.chunks.filter((c: any) => c.kid).length
@@ -71,18 +94,19 @@
     if (!files.length) return
     upping.value = true
     for (const f of files) {
-      try { const d = await L.docAdd(f); st.docs.unshift(d); selId.value = d.id; ElMessage.success(`《${f.name}》切成了 ${d.chunks.length} 段`) } catch (e: any) { ElMessage.error(`《${f.name}》没传上：${K.why(e)}`) }
+      try { const d = await L.docAdd(f); st.docs.unshift(d); selId.value = d.id; ElMessage.success(`《${f.name}》切成了 ${d.chunks.length} 段，${inVec(d)} 段已存进向量库`) } catch (e: any) { ElMessage.error(`《${f.name}》没传上：${K.why(e)}`) }
     }
     upping.value = false
+    loadVec()
   }
   const onPick = (e: any) => { const fs = [...e.target.files] as File[]; e.target.value = ''; up(fs) }
   const onDrop = (e: DragEvent) => { drag.value = false; up([...(e.dataTransfer?.files || [])]) }
   async function resplit() {
     splitting.value = true
-    try { const d = await L.docSplit(sel.value.id, by.value, size.value); Object.assign(sel.value, d); ElMessage.success(`重新切好了，${d.chunks.length} 段`) } catch (e: any) { ElMessage.error(K.why(e)) } finally { splitting.value = false }
+    try { const d = await L.docSplit(sel.value.id, by.value, size.value); Object.assign(sel.value, d); ElMessage.success(`重新切好了，${d.chunks.length} 段，向量库已同步`); loadVec() } catch (e: any) { ElMessage.error(K.why(e)) } finally { splitting.value = false }
   }
   async function del() {
-    try { await L.docDel(sel.value.id); st.docs = st.docs.filter((d) => d.id !== sel.value.id); selId.value = '' } catch (e: any) { ElMessage.error(K.why(e)) }
+    try { await L.docDel(sel.value.id); st.docs = st.docs.filter((d) => d.id !== sel.value.id); selId.value = ''; loadVec() } catch (e: any) { ElMessage.error(K.why(e)) }
   }
   async function draft(c: any) {
     drafting.value = c.i
@@ -127,6 +151,16 @@
       .st { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; cursor: pointer; &.ok { color: #128a5a; } &:hover { text-decoration: underline; } } }
     .cf { display: flex; justify-content: flex-end; margin-top: 10px; .st { display: inline-flex; gap: 4px; align-items: center; font-size: 12.5px; color: #128a5a; cursor: pointer; &:hover { text-decoration: underline; } } }
     p { display: -webkit-box; margin: 10px 0 0; overflow: hidden; font-size: 13px; line-height: 1.65; color: var(--art-gray-700); white-space: pre-wrap; cursor: pointer; -webkit-line-clamp: 4; -webkit-box-orient: vertical; &.open { display: block; } } }
+  .sr { .sb { display: flex; gap: 8px; align-items: baseline; svg { align-self: center; font-size: 18px; color: var(--theme-color); } b { font-size: 15px; color: var(--art-gray-900); } span { font-size: 12px; color: var(--art-gray-500); } }
+    .si { display: flex; gap: 10px; margin-top: 10px; }
+    .hs { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+    .hi { display: flex; gap: 14px; align-items: flex-start; padding: 10px 12px; cursor: pointer; background: var(--art-gray-100); border-radius: 12px; transition: 0.15s; &:hover { background: color-mix(in srgb, var(--theme-color) 8%, var(--art-gray-100)); }
+      .sc { flex-shrink: 0; width: 64px; b { font-size: 18px; color: var(--art-gray-900); } i { display: block; height: 5px; margin-top: 4px; background: var(--art-gray-200); border-radius: 3px; u { display: block; height: 100%; background: var(--theme-color); border-radius: 3px; } } }
+      .hx { flex: 1; min-width: 0; > div { display: flex; gap: 8px; align-items: baseline; b { font-size: 13.5px; color: var(--art-gray-900); } small { font-size: 11.5px; color: var(--art-gray-500); } em { padding: 0 7px; margin-left: auto; font-size: 11px; font-style: normal; color: #9a4b12; background: #fff0e2; border-radius: 8px; &.ok { color: #128a5a; background: #e3f6ee; } } }
+        p { margin: 3px 0 0; overflow: hidden; font-size: 12.5px; color: var(--art-gray-600); text-overflow: ellipsis; white-space: nowrap; } } } }
+  .vq { display: inline-flex; gap: 3px; align-items: center; color: #3c62d8; }
+  .cu.fl { box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-color) 45%, transparent); transition: box-shadow 0.3s; }
+  .cu .cf { align-items: center; .vb { display: inline-flex; gap: 4px; align-items: center; margin-right: auto; font-size: 11.5px; color: #3c62d8; &.no { color: var(--art-gray-500); } } }
   .emp { padding: 30px 0; font-size: 13px; color: var(--art-gray-500); text-align: center; &.big { padding: 80px 0; } }
   .fd-enter-active { transition: 0.4s; } .fd-enter-from { opacity: 0; transform: translateY(-8px); }
 </style>
