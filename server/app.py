@@ -3,6 +3,7 @@
 启动：.venv/bin/uvicorn app:api --port 8000
 跑的时候一步一步往外推（SSE），网页上的画布能实时看到走到哪一步。
 """
+import asyncio
 import json
 import os
 import time
@@ -18,6 +19,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 import brain
+import ops
 import world
 from graph import NODES, build
 
@@ -49,11 +51,12 @@ def snapshot(thread):
             "steps": v.get("steps", []), "waiting": st.interrupts[0].value if st.interrupts else None, "next": list(st.next)}
 
 
-async def run(thread, inp, conf=None, stop=None):
+async def run(thread, inp, conf=None, stop=None, turn=None):
     """跑一轮，每走完一个节点推一条：节点名、这一步做了什么、新出的消息；最后推整段对话的现状。
     调试时 stop 是断点（节点名列表，或 "*" 表示走一步就停），conf 可指定从哪个检查点接着走。"""
     async def gen():
         t0 = time.time()
+        n0 = len((G.get_state(cfg(thread)).values or {}).get("steps", [])) if turn else 0
         tok = world.use(DBG[thread]) if thread in DBG else None     # 调试用自己的沙盒数据
         try:
             async for upd in G.astream(inp, conf or cfg(thread), stream_mode="updates", interrupt_before=stop):
@@ -73,6 +76,10 @@ async def run(thread, inp, conf=None, stop=None):
             world._box.reset(tok)
         snap = snapshot(thread)
         snap["secs"] = round(time.time() - t0, 1)
+        if turn:   # 顾客的一轮：记下来给看板，没得到的收成需求卡（可能要调向量接口，放到线程里）
+            ai = [m for m in snap["messages"] if m["who"] == "ai" and m["text"]]
+            await asyncio.to_thread(ops.turn, thread, turn.get("q"), turn.get("via"), snap["steps"][n0:],
+                                    ai[-1]["text"] if ai else "", snap["waiting"], turn.get("resume", False))
         yield {"event": "done", "data": json.dumps(snap, ensure_ascii=False)}
     return EventSourceResponse(gen())
 
@@ -83,6 +90,7 @@ class Say(BaseModel):
     text: str = ""
     cust: str = "c1"
     media: list = []          # [{"url": "/files/xx.jpg", "kind": "image" | "video"}]
+    via: str = "直接打字"      # 从哪进来：直接打字 / 点订单卡片 / 点快捷问题（看板用）
 
 
 def said_msg(b):
@@ -122,8 +130,8 @@ async def chat(b: Say):
         c["fresh"].append("补充")
         return await quiet(b.thread)
     if G.get_state(cfg(b.thread)).interrupts:           # 确认卡还停着，顾客却打字：当作没点、改说别的
-        return await run(b.thread, Command(resume={"ok": False, "msg": said_msg(b)}))
-    return await run(b.thread, {"messages": [said_msg(b)], "cust": b.cust, "thread": b.thread, "checked": 0})
+        return await run(b.thread, Command(resume={"ok": False, "msg": said_msg(b)}), turn={"q": b.text, "via": b.via})
+    return await run(b.thread, {"messages": [said_msg(b)], "cust": b.cust, "thread": b.thread, "checked": 0}, turn={"q": b.text, "via": b.via})
 
 
 # ---------------- 上传图片视频 ----------------
@@ -151,7 +159,7 @@ async def upload(req: Request, name: str):
 async def confirm(b: Tap):
     if not G.get_state(cfg(b.thread)).interrupts:
         raise HTTPException(409, "这张确认卡已经失效")
-    return await run(b.thread, Command(resume={"ok": b.ok, "text": b.text}))
+    return await run(b.thread, Command(resume={"ok": b.ok, "text": b.text}), turn={"resume": True})
 
 
 @api.get("/api/thread/{thread}")
@@ -491,6 +499,98 @@ def fault(b: Fault):
 @api.post("/api/reset")
 def reset():
     world.reset()
+    return {"ok": True}
+
+
+# ---------------- 看板与需求卡 ----------------
+@api.get("/api/log")
+def log():
+    """每一轮顾客对话（看板画图用）。"""
+    return {"log": ops.D["log"], "track": ops.D["track"]}
+
+
+class Track(BaseModel):
+    delta: dict
+
+
+@api.post("/api/track")
+def track(b: Track):
+    """页面埋点：看图翻页、点按钮、打字等次数的增量。"""
+    ops.track(b.delta)
+    return {"ok": True}
+
+
+@api.get("/api/needs")
+def needs():
+    return ops.D["needs"]
+
+
+class Note(BaseModel):
+    kid: str
+    q: str = ""
+    what: str = "没解决"     # 没解决 / 我这里不一样：xx
+
+
+@api.post("/api/needs/note")
+def need_note(b: Note):
+    """顾客点了“没解决”或看图时点了“我这里不一样”：有资料但没答好，收成需求卡。"""
+    k = next((x for x in world.W.live["kb"] if x["id"] == b.kid), None)
+    if not k:
+        raise HTTPException(404, "没有这条资料")
+    if b.what == "没解决":
+        ops.collect("有资料没答好", b.q or k["t"], f"答了《{k['t']}》，顾客说没解决", target=k["id"], key="un:" + k["id"])
+    else:
+        ops.collect("有资料没答好", f"《{k['t']}》{b.what}", "顾客看图时说界面和图对不上，要人核对截图", target=k["id"], key="diff:" + k["id"])
+    return {"ok": True}
+
+
+def _need(nid):
+    n = next((x for x in ops.D["needs"] if x["id"] == nid), None)
+    if not n:
+        raise HTTPException(404, "没有这张需求卡")
+    return n
+
+
+_retest_G = build()
+
+
+@api.post("/api/needs/{nid}/retest")
+async def need_retest(nid: str):
+    """用顾客原话在沙盒里重问：改之前、改之后。"""
+    import eval as ev
+    n = _need(nid)
+
+    def ask(q):
+        r = ev.run_case(_retest_G, 0, [q])
+        return (r.last or (r.card or {}).get("title", "") or "（没有回复）").strip()
+    return await asyncio.to_thread(ops.retest, n, ask)
+
+
+@api.post("/api/needs/{nid}/publish")
+def need_publish(nid: str):
+    """发布：拟好的这条进知识库（有目标资料就并进那条）。"""
+    n = _need(nid)
+    if not n["draft"]:
+        raise HTTPException(400, "这张卡没有拟好的资料")
+    n["draft"]["asks"] = list(dict.fromkeys(n["draft"]["asks"] + n["words"][:8]))   # 后来归进来的原话也当问法
+    items = world.W.live["kb"]
+    k = next((x for x in items if x["id"] == n.get("target")), None)
+    if k:
+        k.update(a=n["draft"]["a"], asks=list(dict.fromkeys(k["asks"] + n["draft"]["asks"])), up=world.now_day())
+    else:
+        k = {"id": "k" + str(max([int(x["id"][1:]) for x in items if x["id"][1:].isdigit()] + [0]) + 1), "on": True, "steps": [],
+             "up": world.now_day(), **{x: n["draft"][x] for x in ("t", "a", "src", "asks")}}
+        items.append(k)
+    save_kb()
+    n.update(st="已发布", fresh=False, kid=k["id"])
+    ops.save()
+    return n
+
+
+@api.post("/api/needs/{nid}/skip")
+def need_skip(nid: str):
+    _need(nid).update(st="不处理", fresh=False)
+    ops.save()
     return {"ok": True}
 
 

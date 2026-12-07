@@ -66,7 +66,7 @@
   const pstep = computed(() => (!live.value ? -1 : live.value.st === '等人工' ? 0 : live.value.st === '处理中' ? 1 : 2))
   const orders = (only?: string) => Object.entries<any>(S.orders).filter(([k, o]) => o.c === S.me && (!only || k === only)).map(([id, o]) => ({ id, ...o }))
   const go = (b: string, m?: any) => go0(b, m)
-  const entry = (t: string) => { S.track.点首页入口++; say(t) }
+  const entry = (t: string) => { S.track.点首页入口++; say(t, [], '点快捷问题') }
   const entryOrder = (b: string) => { S.track.点首页入口++; go0(b) }
   const files = ref<any[]>([]), pic = ref<any>(null)
   const seenOk = (m: any) => (m.seen || []).filter((x: string) => /^(指示灯|设置页)[:：]/.test(x)).map((x: string) => x.replace(/^(指示灯|设置页)[:：]\s*/, ''))
@@ -89,7 +89,8 @@
     push('me', 'text', { text: t, media: md })   // 离线演示：只显示，不识图
     push('ai', 'text', { text: '离线演示看不了图。用后端打开页面，就能认指示灯照片和设置页截图。', small: true })
   }
-  const next = (m: any) => { S.pref.看图++; if (m.at_ < m.steps.length - 1) m.at_++; else m.fin = 1 }
+  const bump = (k: string) => (S.track[k] = (S.track[k] || 0) + 1)
+  const next = (m: any) => { S.pref.看图++; if (m.at_ < m.steps.length - 1) { m.at_++; if (m.at_ === 1) bump('翻到第 2 步') } else { m.fin = 1; bump('翻到最后') } }
   const recPick = (m: any, k: any, x: string) => { m.f[k] = x; S.pref.点选++; if (Object.values(m.f).every(Boolean)) doRec(m) }
   const addLine = (m: any) => { if (m.addt) caseOf(m.cid).facts.push({ k: '补充', v: m.addt, src: '顾客', ref: 'm:' + m.id, ed: 1 }); m.add = 0; m.addt = '' }
   const showSrc = (m: any) => { S.track.看依据++; src.value = S.kb.find((k: any) => k.id === m.kid) || { t: '出处', a: m.text, src: m.src } }

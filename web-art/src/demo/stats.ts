@@ -32,6 +32,16 @@ const split = (n: number, shares: number[]) => {
 // BASE[天][意图] = 四个去向的次数
 const BASE = FACTOR.map((f, d) => INTENT.map(([, n, sh]) => split(Math.round(n * f), [sh[0], sh[1], sh[2], sh[3] * LEARN[d]])))
 
+// ---- 真实记录：有后端时从后端拿（所有窗口、重启后都在）；离线时用演示里刚发生的对话 ----
+export const opt = reactive({ sample: true, log: [] as any[], track: {} as Record<string, number> })
+const OI: Record<string, number> = { 'AI 答好': 0, 'AI 办好': 1, 转人工: 2, 没答上: 3, 没办: 0 }
+const dayOf = (at: string) => { const d = new Date(at.replace(' ', 'T') + ':00+08:00'), t = new Date(); const n = Math.round((new Date(t.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 864e5); return 6 - n }
+export async function loadLive() {
+  const r = await fetch('/api/log').then((x) => x.json())
+  // 没变就不换，免得图表每次刷新都重画
+  if (JSON.stringify(r.log) !== JSON.stringify(opt.log)) opt.log = r.log
+  if (JSON.stringify(r.track || {}) !== JSON.stringify(opt.track)) opt.track = r.track || {}
+}
 const IMAP: Record<string, string> = { 提问: '怎么用', 要退货: '退货', 约上门: '约上门', 查订单: '查订单', 选购: '选购', 找人工: '其他', 问能不能退: '退货' }
 const OMAP: Record<string, number> = { 已回答: 0, 已办好: 1, 等顾客核对: 2, 没资料: 3 }
 /** 演示中新发生的、已经有结果的对话 */
@@ -40,7 +50,13 @@ export const liveRuns = computed(() => S.runs.filter((r: any) => r.live && OMAP[
   const nm = r.path.some((p: any) => p.n === '提交办理') ? (/退货/.test(r.q) ? '退货' : '约上门') : IMAP[it.split('、')[0]] || (/退货/.test(r.q) ? '退货' : /上门|选时段/.test(r.q) ? '约上门' : '其他')
   return { intent: INTENT.findIndex((x) => x[0] === nm), out: OMAP[r.res] }
 }))
-const cell = (d: number, i: number, o: number) => BASE[d][i][o] + (d === 6 ? liveRuns.value.filter((r: any) => r.intent === i && r.out === o).length : 0)
+/** 真实记录统一成 {d 第几天(6=今天), h 几点, intent, out, via, kb, calls} */
+export const real = computed(() => {
+  if (!opt.log.length && !S.runs.some((r: any) => r.live)) return []
+  if (opt.log.length) return opt.log.filter((r: any) => OI[r.out] !== undefined).map((r: any) => ({ d: dayOf(r.at), h: +r.at.slice(11, 13), intent: INTENT.findIndex((x) => x[0] === r.intent), out: OI[r.out], via: r.via, kb: r.kb, calls: r.calls })).filter((r: any) => r.d >= 0 && r.d <= 6 && r.intent >= 0)
+  return liveRuns.value.map((r: any) => ({ ...r, d: 6, h: NOW.getHours(), via: '直接打字', kb: [], calls: {} }))
+})
+const cell = (d: number, i: number, o: number) => (opt.sample ? BASE[d][i][o] : 0) + real.value.filter((r: any) => r.d === d && r.intent === i && r.out === o).length
 
 export function useStats(range: Ref<string>) {
   const days = computed(() => (range.value === '今天' ? [6] : [0, 1, 2, 3, 4, 5, 6]))
@@ -49,8 +65,8 @@ export function useStats(range: Ref<string>) {
   const total = computed(() => sum(days.value))
   const kpi = computed(() => {
     const mk = (t: string, icon: string, color: string, f: (i: number, o: number) => boolean, good: 1 | -1 | 0) => {
-      const line = byDay(f), n = sum(days.value, f), pct = Math.round((n / total.value) * 1000) / 10
-      const all = byDay(() => true), p = (d: number) => line[d] / all[d]
+      const line = byDay(f), n = sum(days.value, f), pct = total.value ? Math.round((n / total.value) * 1000) / 10 : 0
+      const all = byDay(() => true), p = (d: number) => (all[d] ? line[d] / all[d] : 0)
       return { t, icon, color, n, pct, line, diff: Math.round((p(6) - p(5)) * 1000) / 10, good }
     }
     return [
@@ -63,24 +79,38 @@ export function useStats(range: Ref<string>) {
   const sankey = computed(() => {
     const links: any[] = []
     INTENT.forEach(([n], i) => {
-      const t = sum(days.value, (x) => x === i)
-      split(t, ENTRY.map((e) => e[1])).forEach((v, k) => v && links.push({ source: ENTRY[k][0], target: n, value: v }))
+      const rs = real.value.filter((r: any) => r.intent === i && days.value.includes(r.d))
+      const t = sum(days.value, (x) => x === i) - rs.length
+      const via: Record<string, number> = {}
+      split(Math.max(0, t), ENTRY.map((e) => e[1])).forEach((v, k) => (via[ENTRY[k][0]] = v))
+      rs.forEach((r: any) => (via[r.via] = (via[r.via] || 0) + 1))
+      Object.entries(via).forEach(([k, v]) => v && links.push({ source: k, target: n, value: v }))
       OUT.forEach((o, k) => { const v = sum(days.value, (x, y) => x === i && y === k); v && links.push({ source: n, target: o, value: v }) })
     })
-    const names = [...ENTRY.map((e) => e[0]), ...INTENT.map((x) => x[0]), ...OUT]
+    const used = new Set(links.flatMap((l) => [l.source, l.target]))
+    const names = [...new Set([...ENTRY.map((e) => e[0]), ...real.value.map((r: any) => r.via)])].filter((x) => used.has(x)).concat([...INTENT.map((x) => x[0]), ...OUT].filter((x) => used.has(x)))
     return { names, links }
   })
-  const trend = computed(() => { const all = byDay(() => true), pc = (f: (i: number, o: number) => boolean) => byDay(f).map((v, d) => Math.round((v / all[d]) * 1000) / 10); return { 转人工: pc((_, o) => o === 2), 没答上: pc((_, o) => o === 3) } })
-  const heat = computed(() => DAY.flatMap((_, d) => split(sum([d]), d === 6 ? TODAY : HOUR).map((v, h) => [h, d, v])))
+  const trend = computed(() => { const all = byDay(() => true), pc = (f: (i: number, o: number) => boolean) => byDay(f).map((v, d) => (all[d] ? Math.round((v / all[d]) * 1000) / 10 : 0)); return { 转人工: pc((_, o) => o === 2), 没答上: pc((_, o) => o === 3) } })
+  const heat = computed(() => DAY.flatMap((_, d) => {
+    const base = opt.sample ? split(INTENT.reduce((a, _x, i) => a + OUT.reduce((b, _y, o) => b + BASE[d][i][o], 0), 0), d === 6 ? TODAY : HOUR) : HOUR.map(() => 0)
+    real.value.forEach((r: any) => r.d === d && base[r.h]++)
+    return base.map((v, h) => [h, d, v])
+  }))
   return { total, kpi, sankey, trend, heat }
 }
-// 知识被用到的次数（样例 + 演示）
+// 知识被用到的次数（样例 + 真实）
 export const kbUse = computed(() => {
-  const base: Record<string, number> = { '修改 Wi-Fi 密码': 96, 连不上网怎么办: 81, 卧室信号弱怎么调: 64, 退货规则: 47, 全屋套装覆盖范围: 33, 上门安装说明: 28 }
-  S.runs.filter((r: any) => r.live).forEach((r: any) => r.path.forEach((p: any) => { const m = /找到《(.+?)》/.exec(p.d || ''); if (m) base[m[1]] = (base[m[1]] || 0) + 1 }))
-  return Object.entries(base).sort((a, b) => b[1] - a[1]).slice(0, 6)
+  const base: Record<string, number> = opt.sample ? { '修改 Wi-Fi 密码': 96, 连不上网怎么办: 81, 卧室信号弱怎么调: 64, 退货规则: 47, 全屋套装覆盖范围: 33, 上门安装说明: 28 } : {}
+  if (opt.log.length) real.value.forEach((r: any) => r.kb.forEach((t: string) => (base[t] = (base[t] || 0) + 1)))
+  else S.runs.filter((r: any) => r.live).forEach((r: any) => r.path.forEach((p: any) => { const m = /找到《(.+?)》/.exec(p.d || ''); if (m) base[m[1]] = (base[m[1]] || 0) + 1 }))
+  const l = Object.entries(base).sort((a, b) => b[1] - a[1]).slice(0, 6)
+  return l.length ? l : [['还没有', 0]]
 })
-// 页面埋点：看图教学漏斗（样例 + 演示）
-export const funnel = computed(() => [['看到步骤图', 214], ['翻到第 2 步', 187], ['翻到最后', 158 + Math.max(0, S.pref.看图 - 7)], ['没再追问', 141]] as [string, number][])
-export const prefs = computed(() => { const p = S.pref; return [['点按钮', 1840 + p.点选], ['打字', 2105 + p.打字], ['看图', 1312 + p.看图]] as [string, number][] })
-export const calls = computed(() => [['检索', 682 + S.calls.检索, 41 + S.calls.没找到, '没找到'], ['订单查询', 318 + S.calls.订单查询, 4 + S.calls.越权拦下, '越权拦下'], ['办理接口', 167 + S.calls.办理接口, 5 + S.calls.接口没回音, '没回音']] as [string, number, number, string][])
+const T = (k: string) => (opt.track[k] || 0) + (opt.log.length ? 0 : S.pref[k] || S.track[k] || 0)
+const sm = (n: number) => (opt.sample ? n : 0)
+// 页面埋点：看图教学漏斗（样例 + 真实）
+export const funnel = computed(() => [['看到步骤图', sm(214) + T('看到步骤图')], ['翻到第 2 步', sm(187) + T('翻到第 2 步')], ['翻到最后', sm(158) + T('翻到最后')], ['没点“没解决”', sm(141) + Math.max(0, T('翻到最后') - T('点没解决'))]] as [string, number][])
+export const prefs = computed(() => [['点按钮', sm(1840) + T('点选')], ['打字', sm(2105) + T('打字')], ['看图', sm(1312) + T('看图')]] as [string, number][])
+const C = (k: string) => real.value.reduce((a: number, r: any) => a + ((r.calls || {})[k] || 0), 0) + (opt.log.length ? 0 : S.calls[k] || 0)
+export const calls = computed(() => [['检索', sm(682) + C('检索'), sm(41) + C('没找到'), '没找到'], ['订单查询', sm(318) + C('订单查询'), sm(4) + C('越权拦下'), '越权拦下'], ['办理接口', sm(167) + C('办理接口'), sm(5) + C('没回音'), '没回音']] as [string, number, number, string][])

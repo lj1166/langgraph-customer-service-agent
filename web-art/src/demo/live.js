@@ -80,7 +80,8 @@ function addFrom(list, mine) {
     if (have.has(m.id)) { const loc = S.chat.find((x) => x.bid === m.id); if (loc && m.seen && m.seen.length && !(loc.seen && loc.seen.length)) loc.seen = m.seen; return }
     if (m.who === 'me' && mine && !mine.bid) { mine.bid = m.id; mine.id = m.id; if (m.seen && m.seen.length) mine.seen = m.seen; return }   // 自己刚发的那句，换上后端的编号
     if (m.who === 'me' && mine) return
-    S.chat.push(convert(m))
+    const c = convert(m); S.chat.push(c)
+    if (c.type === 'steps') S.track.看到步骤图 = (S.track.看到步骤图 || 0) + 1
   })
 }
 function result(snap) {
@@ -124,7 +125,7 @@ export async function upload(file) {
   if (!r.ok) throw new Error(JSON.parse(await r.text()).detail || '上传失败')
   return r.json()
 }
-export async function say(text, media = []) {
+export async function say(text, media = [], via = '直接打字') {
   text = (text || '').trim(); if (!text && !media.length) return
   S.started = true; S.pref.打字++
   Object.values(S.chat).forEach((m) => { if (m.type === 'confirm' && !m.off) m.off = '没有提交' })   // 卡没点就打字＝不办这一件
@@ -133,14 +134,14 @@ export async function say(text, media = []) {
     await stream('/chat', { thread: S.thread, text, media }, (ev, d) => ev === 'done' && addFrom(d.messages, mine)).catch(() => {})
     return syncCases()
   }
-  await turn('/chat', { thread: S.thread, text, media }, text || '［发了图片/视频］', mine)
+  await turn('/chat', { thread: S.thread, text, media, via }, text || '［发了图片/视频］', mine)
 }
 export async function go0(b, m) {
   const [k, o] = b.split(':'); if (m) m.used = b; S.pref.点选++
   const item = o && S.orders[o] ? `${S.orders[o].item}（${o}）` : ''
-  if (k === '办退货') return say(`我要退 ${item}`)
-  if (k === '约上门') return say(`想约上门安装 ${item}`)
-  if (k === '转人工') return say('转人工')
+  if (k === '办退货') return say(`我要退 ${item}`, [], '点订单卡片')
+  if (k === '约上门') return say(`想约上门安装 ${item}`, [], '点订单卡片')
+  if (k === '转人工') return say('转人工', [], '点快捷问题')
 }
 export async function confirmOp(m, yes) {
   if (m.off) return
@@ -211,6 +212,7 @@ live.ready = (async () => {
     S.cases = []; S.curCase = ''
     S.kb = await j('/kb')
     await pull()
+    startTrack()
     watch(() => S.fault, (v) => { if (quietFault) { quietFault = false; return } j('/fault', { mode: v }).catch(() => {}) })
     return true
   } catch (e) { return false }
@@ -221,3 +223,28 @@ export const kbList = async () => (S.kb = await j('/kb'))
 export const kbSave = async (e) => { const r = await j('/kb', e); await kbList(); return r }
 export const kbDel = async (id) => { const r = await fetch(API + '/kb/' + id, { method: 'DELETE' }); if (!r.ok) throw new Error(await r.text()); await kbList() }
 export const kbTest = (q) => j('/kb/test', { q })
+
+// ---- 页面埋点：每几秒把新增的次数报给后端（所有窗口合起来算，看板用） ----
+let sent = null
+function startTrack() {
+  const flat = () => ({ ...S.pref, ...S.track })
+  sent = flat()
+  setInterval(() => {
+    const cur = flat(), d = {}
+    Object.keys(cur).forEach((k) => { const v = (cur[k] || 0) - (sent[k] || 0); if (v > 0) d[k] = v })
+    sent = cur   // 从头开始后数字变小，也以现在为准
+    if (Object.keys(d).length) j('/track', { delta: d }).catch(() => {})
+  }, 4000)
+}
+
+// ---- 顾客点“没解决”、看图点“我这里不一样”：告诉后端，收成需求卡 ----
+export function note(m, what) {
+  const i = S.chat.indexOf(m), q = [...S.chat.slice(0, i)].reverse().find((x) => x.who === 'me')
+  if (m.kid) j('/needs/note', { kid: m.kid, q: q ? q.text : '', what }).catch(() => {})
+}
+
+// ---- 看板：需求卡 ----
+export const needsList = () => j('/needs')
+export const needRetest = (id) => j(`/needs/${id}/retest`, {})
+export const needPublish = async (id) => { const r = await j(`/needs/${id}/publish`, {}); S.kb = await j('/kb'); return r }
+export const needSkip = (id) => j(`/needs/${id}/skip`, {})

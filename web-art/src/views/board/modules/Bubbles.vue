@@ -3,13 +3,13 @@
   <div ref="box" class="bb">
     <svg :width="w" :height="h">
       <defs><radialGradient v-for="(c, k) in COL" :id="'bg' + k" :key="k" cx="32%" cy="26%" r="82%"><stop offset="0" :stop-color="c" stop-opacity=".78" /><stop offset="1" :stop-color="c" stop-opacity=".98" /></radialGradient></defs>
-      <g v-for="b in bs" :key="b.id" class="b" :class="{ on: sel == b.id, done: b.done }" :transform="`translate(${b.x} ${b.y})`" @click="$emit('pick', b.id)"><circle :r="b.r + 5" class="halo" :style="{ stroke: COL[b.k] }" /><circle :r="b.r" :fill="`url(#bg${b.k})`" /><text v-for="(t, i) in b.lines" :key="i" :y="(i - (b.lines.length - 1) / 2) * 15 - 5" class="t">{{ t }}</text><text :y="b.lines.length * 8 + 9" class="n">{{ b.done ? '已补上' : b.n + ' 位' }}</text></g>
+      <g v-for="b in bs" :key="b.id" class="b" :class="{ on: sel == b.id, done: b.done }" :transform="`translate(${b.x} ${b.y})`" @click="$emit('pick', b.id)"><circle :r="b.r + 5" class="halo" :style="{ stroke: COL[b.k] }" /><circle :r="b.r" :fill="`url(#bg${b.k})`" /><text v-for="(t, i) in b.lines" :key="i" :y="(i - (b.lines.length - 1) / 2) * 15 - 5" class="t">{{ t }}</text><text :y="b.lines.length * 8 + 9" class="n">{{ b.done ? '已补上' : b.n + ' ' + (unit || '位') }}</text></g>
       <g v-for="p in ps" :key="p.id" :transform="`translate(${p.x} ${p.y})`" class="p"><circle r="4" :fill="COL[p.k]" /></g>
     </svg>
   </div>
 </template>
 <script setup lang="ts">
-  const props = defineProps<{ list: any[]; sel: string }>()
+  const props = defineProps<{ list: any[]; sel: string; unit?: string }>()
   defineEmits(['pick'])
   const COL: Record<string, string> = { 没资料: '#4F7BF7', 有资料没答好: '#DE6A2B', 听懂了办不了: '#0E9283', 中途走了: '#7C88A6' }
   const box = ref<HTMLElement>()

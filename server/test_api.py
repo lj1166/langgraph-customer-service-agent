@@ -5,6 +5,7 @@ import sys
 
 os.environ["MODEL_API_KEY"] = ""
 os.environ["KB_FILE"] = ""          # 自测不读不写知识库文件
+os.environ["OPS_FILE"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 

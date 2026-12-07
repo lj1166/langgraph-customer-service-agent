@@ -74,7 +74,8 @@
   const blank = () => ({ id: '', t: '', a: '', src: '', asks: [] as string[], steps: [] as any[], on: true })
   const f = ref<any>(blank())
 
-  live.ready && live.ready.then((v: boolean) => v && K.list())
+  const route = useRoute()
+  live.ready && live.ready.then((v: boolean) => { v && K.list(); if (route.query.ask) { edit(null, String(route.query.ask)); probe(String(route.query.ask)) } })
   const shown = computed(() => {
     const w = kw.value.trim()
     const l = w ? S.kb.filter((k: any) => (k.t + k.a + k.asks.join(' ')).includes(w)) : S.kb

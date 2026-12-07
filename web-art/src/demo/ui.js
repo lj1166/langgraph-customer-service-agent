@@ -26,12 +26,14 @@ export async function go0(b, m) {
 }
 export function noteDiff(m, v) {
   S.track.我这里不一样++; m.diff = v; m.dif = false
+  if (L.live.on) { L.note(m, '我这里不一样：' + v); return ai({ 没这个按钮: '可能是固件版本不同，我帮你转人工看一下？', 点了没反应: '刷新页面再点一次，还不行我帮你转人工。', 页面不一样: '你的型号可能不同，我帮你转人工看一下？' }[v], { btn: ['转人工'] }) }
   const k = S.kb.find(x => x.id === m.kid), w = `${k.t}第 ${m.at_ + 1} 步：${v}`, n = S.needs.find(x => x.key === 'diff:' + m.kid && x.st === '待看')
   if (n) { n.words.includes(w) || n.words.push(w) } else S.needs.unshift({ id: uid('n'), key: 'diff:' + m.kid, t: `《${k.t}》的图对不上`, kind: '有资料没答好', who: ['林*'], words: [w], now: '顾客看图时点了“我这里不一样”', by: '需要人核对界面截图', st: '待看', draft: null, fresh: true })
   ai({ 没这个按钮: '可能是固件版本不同，我帮你转人工看一下？', 点了没反应: '刷新页面再点一次，还不行我帮你转人工。', 页面不一样: '你的型号可能不同，我帮你转人工看一下？' }[v], { btn: ['转人工'] })
 }
 export function noteUnsolved(m) {
   S.track.点没解决++; m.un = 1; const k = S.kb.find(x => x.id === m.kid)
+  if (L.live.on) { L.note(m, '没解决'); return ai('抱歉没帮上。要不要转给人工？', { btn: ['转人工'] }) }
   if (k && !S.needs.find(x => x.key === 'un:' + m.kid && x.st === '待看')) S.needs.unshift({ id: uid('n'), key: 'un:' + m.kid, t: `《${k.t}》没解决问题`, kind: '有资料没答好', who: ['林*'], words: [S.runs[0] ? S.runs[0].q : k.t], now: k.a, by: k.src, st: '待看', draft: null, target: k.id, fresh: true })
   ai('抱歉没帮上。要不要转给人工？', { btn: ['转人工'] })
 }
