@@ -5,6 +5,9 @@
 !/LICENSE
 !/server/
 !/web-art/
+!/.gitattributes
+!/启动.bat
+!/更新.bat
 
 .venv/
 __pycache__/
