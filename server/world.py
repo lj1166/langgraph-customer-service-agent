@@ -219,13 +219,15 @@ def finish(kind, oid, slot=""):
     o["st"] = "退货中" if kind == "return" else "已约" + slot
 
 
+# 北京时间。用固定的 +8 小时，Windows 没有时区库也能用
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+BJ = timezone(timedelta(hours=8))
+
+
 def now_day():
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%m-%d")
+    return datetime.now(BJ).strftime("%m-%d")
 
 
 def now():
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M")
+    return datetime.now(BJ).strftime("%H:%M")
