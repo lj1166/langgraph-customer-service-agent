@@ -19,7 +19,8 @@ def up():
 def open_when_ready():
     for _ in range(120):
         if up():
-            webbrowser.open(URL)
+            if not os.getenv("NO_BROWSER"):   # 远程自测时不弹浏览器
+                webbrowser.open(URL)
             return
         time.sleep(0.5)
 
