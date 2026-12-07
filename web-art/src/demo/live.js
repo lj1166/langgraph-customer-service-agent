@@ -37,7 +37,13 @@ async function stream(path, body, on) {
 }
 
 // ---- 后端消息 → 页面消息 ----
-function kbBySrc(src) { return S.kb.find((k) => k.on && src && (src.includes(k.src) || k.src.includes(src))) }
+// 回复写的“依据：xx”对回知识库；几条同出处时取和回复字面最像的那条
+const g2 = (t) => { const r = new Set(); for (let i = 0; i < t.length - 1; i++) r.add(t.slice(i, i + 2)); return r }
+const like = (a, b) => { const A = g2(a), B = g2(b); let n = 0; B.forEach((x) => A.has(x) && n++); return B.size ? n / B.size : 0 }
+function kbBySrc(src, text = '') {
+  const c = S.kb.filter((k) => k.on && src && k.src && (src.includes(k.src) || k.src.includes(src)))
+  return c.sort((a, b) => like(text, b.t + b.a) - like(text, a.t + a.a))[0]
+}
 function convert(m) {
   const base = { id: m.id, who: m.who, at: now(), ts: Date.now(), bid: m.id }
   const c = m.card || {}
@@ -51,7 +57,7 @@ function convert(m) {
   let text = (m.text || '').trim(), src = ''
   const g = text.match(/[（(]?\s*依据[:：]\s*([^）)\n]+)[）)]?\s*[。.]?\s*$/)
   if (g) { src = g[1].replace(/，?相关度.*$/, '').trim(); text = text.slice(0, g.index).trim() }
-  const k = kbBySrc(src)
+  const k = kbBySrc(src, text)
   if (k && k.steps && k.steps.length) return { ...base, type: 'steps', text, kid: k.id, src: k.src, steps: k.steps, at_: 0 }
   const o = { ...base, type: 'text', text, src: src || undefined, kid: k ? k.id : undefined }
   if (/资料里没有|没有查到|转人工/.test(text) && !/已转|转给人工了/.test(text)) o.btn = ['转人工']
@@ -197,8 +203,15 @@ live.ready = (async () => {
     t.messages.forEach((m) => S.chat.push(convert(m)))
     if (t.waiting) push('ai', 'confirm', { title: t.waiting.card.title, rows: t.waiting.card.rows, key: S.thread })
     S.cases = []; S.curCase = ''
+    S.kb = await j('/kb')
     await pull()
     watch(() => S.fault, (v) => { if (quietFault) { quietFault = false; return } j('/fault', { mode: v }).catch(() => {}) })
     return true
   } catch (e) { return false }
 })().then((v) => { live.checked = true; return v })
+
+// ---- 知识库 ----
+export const kbList = async () => (S.kb = await j('/kb'))
+export const kbSave = async (e) => { const r = await j('/kb', e); await kbList(); return r }
+export const kbDel = async (id) => { const r = await fetch(API + '/kb/' + id, { method: 'DELETE' }); if (!r.ok) throw new Error(await r.text()); await kbList() }
+export const kbTest = (q) => j('/kb/test', { q })

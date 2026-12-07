@@ -4,6 +4,7 @@ import os
 import sys
 
 os.environ["MODEL_API_KEY"] = ""
+os.environ["KB_FILE"] = ""          # 自测不读不写知识库文件
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -153,6 +154,26 @@ first = C.get(f"/api/debug/{t}/timeline").json()["items"][0]["before"]
 d = done(sse("/api/debug/fork", {"thread": t, "checkpoint": first, "text": "帮我查订单 R2001"}))
 expect("回到第一步改顾客的话：照样走系统把关、拦下别人的单", any("不是本人订单" in x["d"] for x in d["steps"]))
 expect("调试建的交接卡不进人工台", C.get("/api/cases").json() == [])
+
+print("■ 知识库：新建、试一下能找到、顾客马上按新的答、改、停用、删除")
+C.post("/api/reset")
+n0 = len(C.get("/api/kb").json())
+expect("自带的资料有带图步骤", any(len(k.get("steps", [])) >= 3 for k in C.get("/api/kb").json()))
+expect("标题答案没填不让存", C.post("/api/kb", json={"t": "", "a": ""}).status_code == 400)
+e = C.post("/api/kb", json={"t": "开启访客网络", "a": "在设置页打开“访客网络”，客人用单独的名称和密码。", "src": "产品手册第 12 页",
+                           "asks": ["访客", "朋友来", "客人"], "steps": [{"t": "登录设置页，点左侧“访客网络”。", "img": "/files/x.png"}, {"t": " "}]}).json()
+expect("新建：编号接着往下排，空步骤去掉", e["id"].startswith("k") and len(C.get("/api/kb").json()) == n0 + 1 and len(e["steps"]) == 1)
+t = C.post("/api/kb/test", json={"q": "朋友来家里不想给密码怎么办"}).json()
+expect("试一下：新的这条排第一、算找到", t["rows"][0]["id"] == e["id"] and t["rows"][0]["hit"] and t["rows"][0]["used"])
+d = done(sse("/api/chat", {"thread": "k1", "text": "朋友来家里不想给密码怎么办"}))
+expect("顾客马上按新资料答", "访客网络" in d["messages"][-1]["text"])
+C.post("/api/kb", json={**e, "a": "在设置页打开“访客网络”开关，设好名称和密码，告诉客人即可。"})
+expect("修改：改了答案", "开关" in [k for k in C.get("/api/kb").json() if k["id"] == e["id"]][0]["a"])
+C.post("/api/kb", json={**e, "on": False})
+t = C.post("/api/kb/test", json={"q": "朋友来家里不想给密码怎么办"}).json()
+expect("停用：试一下不算找到", not [r for r in t["rows"] if r["id"] == e["id"]][0]["hit"])
+expect("删除", C.delete(f"/api/kb/{e['id']}").json()["ok"] and len(C.get("/api/kb").json()) == n0)
+expect("删不存在的报 404", C.delete("/api/kb/k999").status_code == 404)
 
 print(f"\n{ok_n} 项通过，{bad_n} 项没过")
 sys.exit(1 if bad_n else 0)

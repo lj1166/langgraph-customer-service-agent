@@ -14,6 +14,12 @@ export const routeModules: AppRouteRecord[] = [
     meta: { title: '工作流画布', icon: 'ri:flow-chart', keepAlive: false, fixedTab: true }
   },
   {
+    path: '/kb',
+    name: 'Kb',
+    component: '/kb',
+    meta: { title: '知识库', icon: 'ri:book-open-line', keepAlive: false, fixedTab: true }
+  },
+  {
     path: '/board',
     name: 'Board',
     component: '/board',

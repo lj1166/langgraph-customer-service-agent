@@ -17,17 +17,17 @@ def seed():
         "orders": {
             "R1001": {"c": "c1", "item": "AX3000 路由器", "days": 3, "price": 299, "kind": "单台", "st": "已签收"},
             "R1002": {"c": "c1", "item": "全屋 Wi-Fi 套装", "days": 10, "price": 1299, "kind": "套装", "st": "已签收"},
-            "R2001": {"c": "c2", "item": "AX3000 路由器", "days": 4, "price": 299, "kind": "单台", "st": "已签收"},
+            "R2001": {"c": "c2", "item": "AX6000 路由器", "days": 4, "price": 599, "kind": "单台", "st": "已签收"},
         },
         "kb": [
             {"id": "k1", "t": "修改 Wi-Fi 密码", "asks": ["改密码", "改下密码", "密码忘", "换密码", "改 wifi 密码", "无线密码"],
-             "a": "在设置页的“无线设置”里改，改完设备要重新连接。", "src": "产品手册第 8 页", "on": True},
+             "a": "在设置页的“无线设置”里改，改完设备要重新连接。", "src": "产品手册第 8 页", "on": True, "steps": [{"t": "手机连上路由器，打开设置页，输入管理密码登录。", "s": "login", "b": "pwd"}, {"t": "点左侧“无线设置”。", "s": "home", "b": "m-wifi"}, {"t": "在“无线密码”里填新密码，至少 8 位。", "s": "wifi", "b": "wpwd"}, {"t": "点“保存”，再用新密码重新连接。", "s": "wifi", "b": "save"}]},
             {"id": "k2", "t": "连不上网怎么办", "asks": ["连不上", "没网", "上不了网", "断网"],
-             "a": "先看指示灯，再重启一次：红灯表示网线没接好，把网线插进 WAN 口插紧，断电 10 秒再开，等指示灯变蓝。", "src": "产品手册第 15 页", "on": True},
+             "a": "先看指示灯，再重启一次：红灯表示网线没接好，把网线插进 WAN 口插紧，断电 10 秒再开，等指示灯变蓝。", "src": "产品手册第 15 页", "on": True, "steps": [{"t": "看路由器指示灯：红灯表示网线没接好。", "s": "led", "b": "lamp"}, {"t": "网线插进 WAN 口，重新插紧。", "s": "led", "b": "wan"}, {"t": "断电 10 秒再开，等指示灯变蓝。", "s": "led", "b": "power"}]},
             {"id": "k9", "t": "指示灯是什么意思", "asks": ["指示灯", "红灯", "红色", "蓝灯", "白灯", "灯一直闪", "外网状态 未连接", "未连接"],
              "a": "蓝灯常亮是正常；红灯常亮是宽带没连上，查网线是否插紧在 WAN 口、光猫是否开着；红灯闪是正在启动，等 1 分钟；白灯闪是在和子路由配对。设置页显示“外网状态 未连接”和红灯常亮是一回事。", "src": "产品手册第 14 页", "on": True},
             {"id": "k3", "t": "卧室信号弱怎么调", "asks": ["信号弱", "没信号", "信号不好", "信号差", "卧室信号"],
-             "a": "先把子路由移到主路由和卧室之间，离墙角远一点，再到设置页看“组网状态”显示“良好”。", "src": "产品手册第 18 页", "on": True},
+             "a": "先把子路由移到主路由和卧室之间，离墙角远一点，再到设置页看“组网状态”显示“良好”。", "src": "产品手册第 18 页", "on": True, "steps": [{"t": "把子路由放到主路由和卧室之间，不要贴墙角。", "s": "place", "b": "sub"}, {"t": "回到设置页看“组网状态”，信号显示“良好”就可以。", "s": "home", "b": "mesh"}]},
             {"id": "k4", "t": "退货规则", "asks": ["退货规则", "退货政策", "几天能退", "多久能退"],
              "a": "签收 7 日内、配件齐全可以申请退货。", "src": "售后政策第 2 条", "on": True},
             {"id": "k5", "t": "全屋套装覆盖范围", "asks": ["覆盖", "多大面积", "120 平", "130 平"],
@@ -91,11 +91,10 @@ def use(box):
 def reset():
     """数据回到初始，已发布的配置保留。调试沙盒里调用就只重置沙盒。"""
     d = W._d()
-    keep = d.get("cfg")
+    keep = {k: d[k] for k in ("cfg", "kb") if k in d}   # 配置和知识库是平台的东西，“从头开始”不动它们
     d.clear()
     d.update(seed())
-    if keep:
-        d["cfg"] = keep
+    d.update(keep)
 
 
 # ---- 检索：按说法重合度打分（和样板同一套算法） ----
@@ -153,24 +152,31 @@ def upfile(url):
     return os.path.join(UP, os.path.basename(url))
 
 
-def search(q, kb=None, cfg=None):
-    """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。"""
-    kb = [k for k in (kb or W["kb"]) if k["on"]]
+def scores(q, kb=None, cfg=None):
+    """每条资料对这句话的两种分数：说法重合度（lex）、语义相似度（vec），以及算不算找到。知识库页“试一下”也用它。"""
+    kb = kb if kb is not None else W["kb"]
     cfg = cfg or W["cfg"]
     vs = {}
-    if q.strip() and _embedder():
+    on = [k for k in kb if k["on"]]
+    if q.strip() and on and _embedder():
         try:
-            qv, *dv = _vecs([q] + [doc_text(k) for k in kb])
-            vs = {k["id"]: round(_cos(qv, d), 2) for k, d in zip(kb, dv)}
+            qv, *dv = _vecs([q] + [doc_text(k) for k in on])
+            vs = {k["id"]: round(_cos(qv, d), 2) for k, d in zip(on, dv)}
         except Exception:  # 向量接口出问题时退回只用说法重合度
             vs = {}
-    hits = []
+    out = []
     for k in kb:
         lex = max(_score(q, x) for x in k["asks"] + [k["t"]])
         vec = vs.get(k["id"], 0)
-        if lex >= cfg["min"] or vec >= cfg.get("vmin", 1):
-            hits.append((max(lex, vec), k))
-    hits.sort(key=lambda x: -x[0])
+        out.append({"k": k, "lex": lex, "vec": vec, "hit": k["on"] and (lex >= cfg["min"] or vec >= cfg.get("vmin", 1))})
+    out.sort(key=lambda x: -max(x["lex"], x["vec"]))
+    return out
+
+
+def search(q, kb=None, cfg=None):
+    """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。"""
+    cfg = cfg or W["cfg"]
+    hits = [(max(x["lex"], x["vec"]), x["k"]) for x in scores(q, kb, cfg) if x["hit"]]
     return hits[:cfg["topk"]]
 
 
@@ -211,6 +217,12 @@ def lookup(kind, oid):
 def finish(kind, oid, slot=""):
     o = W["orders"][oid]
     o["st"] = "退货中" if kind == "return" else "已约" + slot
+
+
+def now_day():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%m-%d")
 
 
 def now():

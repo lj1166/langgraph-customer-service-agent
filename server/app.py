@@ -400,9 +400,76 @@ def info():
     return {"model": brain.model_name(), "shop": world.SHOP, "kb": len(world.W["kb"]), "cases": len(world.W["cases"]), "fault": world.W["fault"]}
 
 
+# ---------------- 知识库 ----------------
+# 改动存到 KB_FILE（默认 server/data/kb.json），后端重启还在；自测时设成空就不读不写
+KB_FILE = os.getenv("KB_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kb.json"))
+if KB_FILE and os.path.exists(KB_FILE):
+    world.W.live["kb"] = json.load(open(KB_FILE, encoding="utf-8"))
+
+
+def save_kb():
+    if KB_FILE:
+        os.makedirs(os.path.dirname(KB_FILE), exist_ok=True)
+        json.dump(world.W.live["kb"], open(KB_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
 @api.get("/api/kb")
 def kb():
     return world.W["kb"]
+
+
+class Entry(BaseModel):
+    id: str = ""
+    t: str
+    a: str
+    src: str = ""
+    asks: list = []
+    steps: list = []       # [{"t": 这一步怎么做, "img": "/files/xx.png"}]
+    on: bool = True
+
+
+@api.post("/api/kb")
+def kb_save(b: Entry):
+    """新建或修改一条。保存后顾客那边马上按新的答。"""
+    if not b.t.strip() or not b.a.strip():
+        raise HTTPException(400, "标题和答案都要填")
+    items = world.W.live["kb"]
+    e = {"t": b.t.strip(), "a": b.a.strip(), "src": b.src.strip() or "客服运营补充", "on": b.on, "up": world.now_day(),
+         "asks": [x.strip() for x in b.asks if x.strip()], "steps": [x for x in b.steps if (x.get("t") or "").strip()]}
+    old = next((x for x in items if x["id"] == b.id), None)
+    if old:
+        old.update(e)
+    else:
+        n = max([int(x["id"][1:]) for x in items if x["id"][1:].isdigit()] + [0]) + 1
+        old = {"id": f"k{n}", **e}
+        items.append(old)
+    save_kb()
+    return old
+
+
+@api.delete("/api/kb/{kid}")
+def kb_del(kid: str):
+    items = world.W.live["kb"]
+    if not any(x["id"] == kid for x in items):
+        raise HTTPException(404, "没有这一条")
+    world.W.live["kb"] = [x for x in items if x["id"] != kid]
+    save_kb()
+    return {"ok": True}
+
+
+class Ask(BaseModel):
+    q: str
+
+
+@api.post("/api/kb/test")
+def kb_test(b: Ask):
+    """试一下：这句话会找到哪几条，两种分数各多少，门槛是多少。"""
+    cfg = world.W.live["cfg"]
+    rows = world.scores(b.q, world.W.live["kb"], cfg)
+    hits = [x for x in rows if x["hit"]][:cfg["topk"]]
+    return {"min": cfg["min"], "vmin": cfg.get("vmin"), "topk": cfg["topk"], "vector": bool(world._embedder()),
+            "rows": [{"id": x["k"]["id"], "t": x["k"]["t"], "on": x["k"]["on"], "lex": x["lex"], "vec": x["vec"],
+                      "hit": x["hit"], "used": x in hits} for x in rows]}
 
 
 @api.get("/api/orders/{cust}")
