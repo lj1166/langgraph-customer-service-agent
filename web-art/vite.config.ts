@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
+import fs from 'fs'
 import { fileURLToPath } from 'url'
 import Components from 'unplugin-vue-components/vite'
 import AutoImport from 'unplugin-auto-import/vite'
@@ -65,6 +66,17 @@ export default ({ mode }: { mode: string }) => {
       }
     },
     plugins: [
+      // 打包完复制一份到 server/page，后端从那里提供网页（别的电脑拉代码就能跑，不用装 node）
+      {
+        name: 'copy-to-server',
+        apply: 'build',
+        closeBundle() {
+          const to = path.resolve(__dirname, '../server/page')
+          fs.mkdirSync(to, { recursive: true })
+          fs.copyFileSync(path.resolve(__dirname, 'dist/index.html'), path.join(to, 'index.html'))
+          fs.copyFileSync(path.resolve(__dirname, 'public/favicon.ico'), path.join(to, 'favicon.ico'))
+        }
+      },
       vue(),
       tailwindcss(),
       // 自动按需导入 API

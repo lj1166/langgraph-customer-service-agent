@@ -495,11 +495,11 @@ def reset():
 
 
 # ---------------- 网页 ----------------
-# 打包好的网页（web-art/dist）由同一个服务提供，开一个程序就能用
+# 打包好的网页由同一个服务提供，开一个程序就能用。打包时（npx vite build）会自动复制一份到 server/page，跟代码一起提交，
+# 别的电脑拉下代码就能直接跑，不用装 node
 from fastapi.responses import FileResponse  # noqa: E402
 
-DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web-art", "dist", "index.html")
-
+PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page")
 
 os.makedirs(world.UP, exist_ok=True)
 api.mount("/files", StaticFiles(directory=world.UP), name="files")
@@ -507,11 +507,12 @@ api.mount("/files", StaticFiles(directory=world.UP), name="files")
 
 @api.get("/favicon.ico")
 def icon():
-    return FileResponse(os.path.join(os.path.dirname(DIST), "..", "public", "favicon.ico"))
+    return FileResponse(os.path.join(PAGE, "favicon.ico"))
 
 
 @api.get("/")
 def page():
-    if not os.path.exists(DIST):
+    f = os.path.join(PAGE, "index.html")
+    if not os.path.exists(f):
         raise HTTPException(404, "网页还没打包：到 web-art 目录运行 npx vite build")
-    return FileResponse(DIST)
+    return FileResponse(f)

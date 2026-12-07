@@ -57,12 +57,15 @@ flowchart LR
 
 ```
 server/    后端：LangGraph 流程、工具、演示网店数据、场景自测
-web-art/   网页端：顾客窗口、人工客服工作台、看板、流程画布
+web-art/   网页端源码：顾客窗口、人工客服工作台、知识库、看板、流程画布
+server/page/  打包好的网页（由 web-art 打包时自动复制过来）
 ```
 
 ## 跑起来
 
-后端（Python 3.12）：
+**Windows 一键启动**：装好 [uv](https://docs.astral.sh/uv/) 和 Python 3.12，拉下代码后双击 `启动.bat`。第一次会自动装依赖；服务起来后自动打开浏览器（http://127.0.0.1:18731/）。打包好的网页已经放在 `server/page/`，不用装 node。代码有更新时双击 `更新.bat`。其他系统用 `python server/start.py`，效果一样。
+
+手动跑（Python 3.12）：
 
 ```bash
 cd server
@@ -74,7 +77,7 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 
 不配置模型密钥时，“客服”节点由规则代替，整条流程照样能跑通。要接真模型，把 `.env.example` 复制成 `.env` 并填好（任何 OpenAI 兼容接口都可以）。
 
-网页端打包后由后端一起提供：先在 `web-art` 里 `npx vite build`，再启动后端，浏览器打开 http://127.0.0.1:8000/#/stage 。网页端说明见 [web-art/README.md](web-art/README.md)。
+网页端打包后由后端一起提供：改了网页就在 `web-art` 里 `npx vite build`，会自动复制到 `server/page/`；再启动后端，浏览器打开 http://127.0.0.1:8000/#/stage 。网页端说明见 [web-art/README.md](web-art/README.md)。
 
 ## 进度
 
@@ -98,7 +101,7 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 - [x] 回话核对新增一条：还在等顾客确认时回复说“已为您提交”，由系统改成“还没提交，请核对”，免得顾客以为已经办了
 - [x] 浏览器自测：顾客窗＋人工台 19 项（`test/live.cjs`）、画布 24 项（`test/flow-live.cjs`），真模型全过
 - [x] 知识库页：新建、修改、停用、删除，存到 `server/data/kb.json`，改完顾客下一句就按新的答；步骤可以配截图，顾客问到时一步一图地教；“试一下”看顾客一句话能找到哪几条、说法重合度和意思相近度各多少、差多少过线，没找到可以一键把这句补成一条资料（浏览器自测 17 项 `test/kb-live.cjs`，真模型全过）
-- [ ] 一键启动
+- [x] 一键启动：Windows 双击 `启动.bat`（首次自动装依赖、起好自动开浏览器），`更新.bat` 拉最新代码
 
 ## 致谢
 
