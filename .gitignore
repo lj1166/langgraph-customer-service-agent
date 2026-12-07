@@ -1,0 +1,14 @@
+# 白名单：只公开下面列出的目录和文件，其余（开题材料、旧原型、模板对比等）一律不进仓库
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/server/
+!/web-art/
+
+.venv/
+__pycache__/
+/server/.env
+node_modules/
+dist/
+*.log
