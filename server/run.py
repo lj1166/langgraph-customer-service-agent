@@ -1,4 +1,7 @@
 """场景自测：每个场景真跑一遍 LangGraph 图，核对走过的节点和回复。用法：python run.py [-v]"""
+import os
+if "--model" not in __import__("sys").argv:
+    os.environ["MODEL_API_KEY"] = ""  # 场景自测默认用规则顶替，结果稳定
 import sys
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -132,17 +135,35 @@ real = brain.think
 calls = []
 
 
-def wrong_once(messages):
+def wrong_once(messages, ctx=""):
     calls.append(1)
     if len(calls) == 2:
         return AIMessage("你的订单是 R9999。")
-    return real(messages)
+    return real(messages, ctx)
 
 
 brain.think = wrong_once
 c = Chat().say("查一下我的订单")
 brain.think = real
 expect("第一次写了 R9999 被拦，重写后对", any("R9999" in x["d"] for x in c.steps) and "R9999" not in c.replies[-1] and "R1001" in c.replies[-1])
+
+scene("漏洞回归：模型一次提两单退货（一单超期），没超期那单也必须等顾客确认")
+from brain import _call
+two = [0]
+
+
+def both(messages, ctx=""):
+    two[0] += 1
+    if two[0] == 1:
+        return AIMessage("", tool_calls=[_call("request_return", order_id="R1001"), _call("request_return", order_id="R1002")])
+    return real(messages, ctx)
+
+
+brain.think = both
+c = Chat().say("两个都退了吧")
+brain.think = real
+expect("超期那单转人工", world.W["cases"] and world.W["cases"][0]["order"] == "R1002")
+expect("没超期那单没被直接办掉，而是出确认卡", not world.W["done"] and c.card and c.card["title"] == "确认退货")
 
 print(f"\n{ok_n} 项通过，{bad_n} 项没过（模型：{brain.model_name()}）")
 sys.exit(1 if bad_n else 0)

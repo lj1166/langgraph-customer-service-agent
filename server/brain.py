@@ -11,23 +11,38 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from tools import TOOLS
 from world import SHOP, SLOTS
 
-PROMPT = f"""你是「{SHOP}」网店的客服，店里卖家用路由器和全屋 Wi-Fi 套装。顾客身份系统已经识别好了。
-1. 产品怎么用、售后规则这类问题先用 search_kb 查，只按查到的资料回答，末尾写上依据；查不到就直说资料里没有，不要猜。
-2. 订单号、金额、天数、办理单号只能照工具返回的原样写，不能自己编。
-3. 退货、上门安装要调用对应工具，系统会给顾客出确认卡；没有系统结果之前不要说“已经办好”。
-4. 缺信息（哪一单、什么时间）就简短追问，并给出可选项。
-5. 一句话里有几件事就逐件处理，每件都要答到。
-6. 破例、赔偿、争议、说法对不上、顾客要人工，调用 transfer_to_human。
-7. 回答简短，先给结论。"""
+def _load_env():
+    """读 server/.env（不依赖额外的包）。已经在环境里的变量优先。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.exists(p):
+        for line in open(p, encoding="utf-8"):
+            k, _, v = line.strip().partition("=")
+            if k and not k.startswith("#") and v and k not in os.environ:
+                os.environ[k] = v
+    os.environ.setdefault("MODEL_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/")
+    os.environ.setdefault("MODEL_NAME", "glm-4-flash")
+
+
+_load_env()
+
+PROMPT = f"""你是「{SHOP}」网店的客服，店里卖家用路由器和全屋 Wi-Fi 套装。顾客身份系统已经识别好了，下面附有【顾客订单】和按顾客原话预查到的【参考资料】。
+1. 产品怎么用、售后规则这类问题，只按【参考资料】或 search_kb 查到的资料回答，末尾写“依据：来源名”。参考资料不够就用 search_kb 换个说法再查。
+2. 资料里没有的，直说“资料里没有这一条”，可以提出帮忙转人工；绝不用自己的常识或别家产品的做法来补。
+3. 顾客说商品名（如“套装”“AX3000”）时，按【顾客订单】对到单号，不要让顾客报单号；只有分不清是哪一单时才追问，并列出可选的订单。
+4. 顾客明确说要退货、要约上门，就直接调用 request_return / request_install，能不能办由系统判断，你不要自己拒绝，也不要再问“是否需要退货”；退货原因不是必填，不要追问。顾客只是问“能不能退”，按订单的签收天数和退货规则回答，不要发起办理。上门时间只能由顾客从可约时段里选，不要替顾客选。
+5. 订单号、金额、天数、办理单号只能照原样写，不能自己编。办理要等系统出确认卡和结果，不要自己说“已经办好”。
+6. 一句话里有几件事就逐件处理，每件都要答到。
+7. 破例、赔偿、争议、说法对不上、顾客要人工，调用 transfer_to_human。
+8. 回答简短，先给结论。"""
 
 
 def model_name():
     return os.getenv("MODEL_NAME", "") if os.getenv("MODEL_API_KEY") else "规则顶替"
 
 
-def think(messages):
+def think(messages, ctx=""):
     if os.getenv("MODEL_API_KEY"):
-        return _llm().invoke([SystemMessage(PROMPT)] + list(messages))
+        return _llm().invoke([SystemMessage(PROMPT + "\n\n" + ctx)] + list(messages))
     return rule(messages)
 
 

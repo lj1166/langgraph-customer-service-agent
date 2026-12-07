@@ -20,9 +20,10 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
 import brain
-from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, search, submit
+from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, resolve, search, submit
 
 RETRY = 2  # 没办成最多再试 2 次
+GROUND = 0.5  # 回复内容在资料里找得到的比例低于它就算“像是编的”（30 题标定）
 
 
 class State(TypedDict, total=False):
@@ -44,12 +45,35 @@ def J(x):
 
 
 # ---------------- 客服（模型） ----------------
+def can_return(o):
+    if o["days"] <= RETURN_DAYS:
+        return f"可以退：签收 {o['days']} 天，在 {RETURN_DAYS} 天退货期内"
+    return f"不能直接退：签收 {o['days']} 天，已过 {RETURN_DAYS} 天退货期，要破例须转人工"
+
+
+def said(s):
+    return next((m.content for m in reversed(s["messages"]) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")), "")
+
+
+def context(s):
+    """记起顾客＋按原话预查资料：都由系统做，结果放在模型面前，模型不用凭记忆。"""
+    orders = [f"{i}：{W['orders'][i]['item']}，签收 {W['orders'][i]['days']} 天，{W['orders'][i]['price']} 元，{W['orders'][i]['st']}，{can_return(W['orders'][i])}" for i in mine(s["cust"])]
+    hits = search(said(s))
+    ref = "\n".join(f"《{k['t']}》{k['a']}（依据：{k['src']}，相关度 {sc}）" for sc, k in hits) or "（按顾客原话没有查到资料）"
+    text = "【顾客订单】\n" + ("\n".join(orders) or "（没有订单）") + "\n【参考资料】\n" + ref
+    d = f"记起顾客 {len(orders)} 张订单；按原话预查 → " + (f"《{hits[0][1]['t']}》{hits[0][0]}" if hits else "没有够格的资料")
+    return text, d
+
+
 def agent(s: State):
-    msg = brain.think(s["messages"])
+    ctx, d = context(s)
+    fresh = isinstance(s["messages"][-1], HumanMessage)
+    pre = [step("客服", d, "系统")] if fresh else []
+    msg = brain.think(s["messages"], ctx)
     if msg.tool_calls:
-        d = "、".join(f"{c['name']}({', '.join(str(v) for v in c['args'].values())})" for c in msg.tool_calls)
-        return {"messages": [msg], "steps": [step("客服", "要用：" + d, "模型")]}
-    return {"messages": [msg], "steps": [step("客服", "写好回复", "模型")]}
+        u = "、".join(f"{c['name']}({', '.join(str(v) for v in c['args'].values())})" for c in msg.tool_calls)
+        return {"messages": [msg], "steps": pre + [step("客服", "要用：" + u, "模型")]}
+    return {"messages": [msg], "steps": pre + [step("客服", "写好回复", "模型")]}
 
 
 def after_agent(s: State):
@@ -68,6 +92,9 @@ def guard(s: State):
     for c in last.tool_calls:
         n, a = c["name"], c["args"]
         oid = a.get("order_id", "")
+        if oid and oid not in W["orders"] and resolve(cust, oid):   # 模型填的是商品名，系统对到单号
+            steps.append(step("系统把关", f"「{oid}」对到本人订单 {resolve(cust, oid)}"))
+            oid = resolve(cust, oid)
         if n == "search_kb":
             hits = search(a.get("query", ""))
             r = {"hits": [{"title": k["t"], "answer": k["a"], "source": k["src"], "score": sc} for sc, k in hits]}
@@ -81,7 +108,7 @@ def guard(s: State):
                 r = {"error": "在你的订单里没有查到这一单。"}
                 steps.append(step("系统把关", f"{oid or '空单号'} 不是本人订单，拒绝", "拦下"))
             else:
-                r = {"order": {"order_id": oid, "item": o["item"], "days": o["days"], "price": o["price"], "status": o["st"]}}
+                r = {"order": {"order_id": oid, "item": o["item"], "days": o["days"], "price": o["price"], "status": o["st"], "能不能退": can_return(o)}}
                 steps.append(step("系统把关", f"查订单 {oid}，本人，允许"))
         elif n in ("request_return", "request_install"):
             kind = "return" if n == "request_return" else "install"
@@ -93,8 +120,11 @@ def guard(s: State):
                 r = {"error": f"这一单已经办过，单号 {W['done'][f'{kind}/{oid}']}，不重复办。"}
                 steps.append(step("系统把关", "已经办过，不重复办", "拦下"))
             elif kind == "install" and slot not in SLOTS:
-                r = {"error": "可约时间只有：" + "、".join(SLOTS) + "。"}
+                r = {"error": "可约时间只有：" + "、".join(SLOTS) + "。请让顾客从中选一个。"}
                 steps.append(step("系统把关", f"时间「{slot}」不在可约时段", "拦下"))
+            elif kind == "install" and slot not in " ".join(m.content for m in s["messages"] if isinstance(m, HumanMessage)):
+                r = {"error": f"顾客没有说过「{slot}」，时间只能由顾客自己选。请问顾客想约哪个时段：" + "、".join(SLOTS) + "。"}
+                steps.append(step("系统把关", f"「{slot}」不是顾客说的，不能替顾客选", "拦下"))
             elif kind == "return" and o["days"] > RETURN_DAYS:
                 r = {"error": f"{o['item']}签收 {o['days']} 天，已过 {RETURN_DAYS} 天退货期，AI 不能定，已转人工。"}
                 upd["handoff"] = {"intent": "return", "order": oid, "reason": "超过退货期，要不要破例由人定"}
@@ -121,19 +151,41 @@ def after_guard(s: State):
 
 # ---------------- 回话核对（代码） ----------------
 TOKEN = re.compile(r"R\d{4}|(?:TH|AZ)\d{4}|\d+ ?元|\d+ ?天")
+REFUSE = re.compile(r"没有|没查到|未查到|暂无|无法|不清楚|人工|抱歉|不能|找不到|未找到")
+
+
+def _bi(t):
+    t = re.sub(r"[\s，。？！、：；,.?!:;“”\"（）()0-9]", "", t)
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+def grounded(reply, evidence):
+    """回复里有多少内容能在资料/办事记录里找到（按两字片段算），0～1。"""
+    b = _bi(reply)
+    return round(len(b & _bi(evidence)) / len(b), 2) if b else 1.0
 
 
 def check(s: State):
     msgs = s["messages"]
     reply = msgs[-1]
-    ref = " ".join(str(m.content) for m in msgs[:-1] if isinstance(m, (ToolMessage, HumanMessage)))
-    ref += " " + J(W["orders"]) + " 7 天"
+    ctx, _ = context(s)
+    turn = msgs[max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage)):]
+    ref = ctx + " " + " ".join(str(m.content) for m in msgs[:-1] if isinstance(m, (ToolMessage, HumanMessage)) or m.additional_kwargs.get("card")) + " 7 天"
     bad = [t for t in set(TOKEN.findall(reply.content)) if t.replace(" ", "") not in ref.replace(" ", "")]
-    if not bad:
-        return {"steps": [step("回话核对", "单号金额天数都对得上")]}
+    why = f"{'、'.join(bad)} 在办事记录里找不到" if bad else ""
+    g = grounded(reply.content, ctx + " " + " ".join(str(m.content) for m in turn[:-1]))
+    if not bad and g < GROUND and len(reply.content) > 40 and not re.search(r"[？?]", reply.content):  # 追问不算事实陈述
+        why = f"只有 {g:.0%} 的内容在资料里找得到，像是自己编的"
+    if not why:
+        return {"steps": [step("回话核对", f"单号金额天数对得上，{g:.0%} 内容有出处")]}
     if s.get("checked", 0) < 1:
-        return {"messages": [RemoveMessage(id=reply.id), HumanMessage(f"【系统核对】你的回复里 {'、'.join(bad)} 在办事记录里找不到，只能用工具返回的数字重写。")],
-                "checked": 1, "steps": [step("回话核对", f"{'、'.join(bad)} 对不上，退回重写", "拦下")]}
+        hint = (f"【系统核对】你的回复里 {'、'.join(bad)} 在办事记录里找不到，只能用工具返回的数字重写。" if bad else
+                "【系统核对】你的回复有很多内容在资料里找不到。只能用【参考资料】和查到的资料回答；资料里没有，就直说“资料里没有这一条”，并提出可以转人工，不要给出资料以外的做法。")
+        return {"messages": [RemoveMessage(id=reply.id), HumanMessage(hint)], "checked": 1,
+                "steps": [step("回话核对", why + "，退回重写", "拦下")]}
+    if not bad:
+        return {"messages": [AIMessage("资料里没有查到这一条，我不猜。需要的话我帮你转人工。", id=reply.id)],
+                "steps": [step("回话核对", why + "，重写后仍是，换成直说没有", "拦下")]}
     return {"messages": [AIMessage("这个我需要再核实一下，帮你转人工。", id=reply.id)],
             "handoff": {"intent": "human", "order": "", "reason": "回复里的数字核对不上"},
             "steps": [step("回话核对", "重写后仍对不上，不发，转人工", "拦下")]}
@@ -211,7 +263,7 @@ def human(s: State):
         upd = {"staff": None, "messages": [AIMessage(f"处理结果：{d['decision']}。{d.get('why', '')}", additional_kwargs={"from": "staff"})],
                "steps": [step("人来定", f"客服运营决定：{d['decision']}", "人")]}
         if d["decision"] == "同意退货":
-            upd["pending"] = {"kind": "return", "order": c["order"], "slot": "", "reason": "人工破例"}
+            upd["pending"] = {"kind": "return", "order": c["order"], "slot": "", "reason": "人工破例", "by": "staff"}
         return upd
     h, cust = s["handoff"], s["cust"]
     o = W["orders"].get(h.get("order", ""))
@@ -235,7 +287,10 @@ def human(s: State):
 
 
 def after_human(s: State):
-    return "do" if s.get("pending") else END
+    p = s.get("pending")
+    if not p:
+        return END
+    return "do" if p.get("by") == "staff" else "confirm"   # 顾客的事，没点确认绝不办
 
 
 def entry(s: State):
@@ -259,5 +314,5 @@ def build(checkpointer=None):
     g.add_conditional_edges("check", after_check, ["agent", "confirm", "human", END])
     g.add_conditional_edges("confirm", after_confirm, ["do", "agent", END])
     g.add_conditional_edges("do", after_do, ["human", END])
-    g.add_conditional_edges("human", after_human, ["do", END])
+    g.add_conditional_edges("human", after_human, ["do", "confirm", END])
     return g.compile(checkpointer=checkpointer or MemorySaver())

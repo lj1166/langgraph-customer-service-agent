@@ -1,4 +1,6 @@
 """演示用的网店世界：订单、知识库、办理接口、交接卡。全部虚构，放内存里。"""
+import math
+import os
 import re
 import time
 
@@ -27,9 +29,11 @@ def seed():
              "a": "建议用于 120 平以内，承重墙会减弱信号。", "src": "商品页“适用面积”", "on": True},
             {"id": "k6", "t": "上门安装说明", "asks": ["安装要钱", "安装收费", "上门收费", "安装费"],
              "a": "全屋套装含一次免费上门布点调试，单台路由器上门收 80 元。", "src": "售后政策第 6 条", "on": True},
+            {"id": "k8", "t": "两款产品怎么选", "asks": ["买哪个", "选哪款", "两款区别", "多大面积用哪个"],
+             "a": "AX3000 路由器 299 元，适合 80 平以内、20 台设备，自己插上就能用；全屋 Wi-Fi 套装 1299 元，适合 120 平以内、60 台设备，含一次上门布点。超过 120 平资料里没有对应产品。", "src": "商品页参数", "on": True},
             {"id": "k7", "t": "恢复出厂设置（旧款）", "asks": ["恢复出厂"], "a": "旧款长按 RESET 键 8 秒。", "src": "旧款手册", "on": False},
         ],
-        "cfg": {"topk": 3, "min": 0.5},
+        "cfg": {"topk": 3, "min": 0.5, "vmin": 0.52},  # min：说法重合度门槛；vmin：语义相似度门槛（30 题标定）
         "done": {},      # 已办成的事：kind/单号 → 办理单号，防重复办
         "cases": [],     # 交接卡
         "fault": 0,      # 演示用：0 正常，1 接口没回音但其实办成了，2 一直办不成
@@ -62,16 +66,53 @@ def _score(q, a):
     return round(len(A & B) / len(B) * 0.9, 2) if B else 0.0
 
 
+# 语义检索：有模型密钥就用向量（智谱 embedding-3），向量算一次缓存起来；没有就只用说法重合度
+_vec, _emb = {}, {}
+
+
+def _embedder():
+    if not os.getenv("MODEL_API_KEY"):
+        return None
+    if "e" not in _emb:
+        from langchain_openai import OpenAIEmbeddings
+        _emb["e"] = OpenAIEmbeddings(model=os.getenv("EMBED_MODEL", "embedding-3"), base_url=os.getenv("MODEL_BASE_URL"),
+                                     api_key=os.getenv("MODEL_API_KEY"), check_embedding_ctx_length=False)
+    return _emb["e"]
+
+
+def _vecs(texts):
+    miss = [t for t in dict.fromkeys(texts) if t not in _vec]
+    if miss:
+        for t, v in zip(miss, _embedder().embed_documents(miss)):
+            _vec[t] = v
+    return [_vec[t] for t in texts]
+
+
+def _cos(a, b):
+    return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
+
+
+def doc_text(k):
+    return k["t"] + "：" + k["a"]
+
+
 def search(q, kb=None, cfg=None):
-    kb = kb or W["kb"]
+    """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。"""
+    kb = [k for k in (kb or W["kb"]) if k["on"]]
     cfg = cfg or W["cfg"]
+    vs = {}
+    if q.strip() and _embedder():
+        try:
+            qv, *dv = _vecs([q] + [doc_text(k) for k in kb])
+            vs = {k["id"]: round(_cos(qv, d), 2) for k, d in zip(kb, dv)}
+        except Exception:  # 向量接口出问题时退回只用说法重合度
+            vs = {}
     hits = []
     for k in kb:
-        if not k["on"]:
-            continue
-        s = max(_score(q, x) for x in k["asks"] + [k["t"]])
-        if s >= cfg["min"]:
-            hits.append((s, k))
+        lex = max(_score(q, x) for x in k["asks"] + [k["t"]])
+        vec = vs.get(k["id"], 0)
+        if lex >= cfg["min"] or vec >= cfg.get("vmin", 1):
+            hits.append((max(lex, vec), k))
     hits.sort(key=lambda x: -x[0])
     return hits[:cfg["topk"]]
 
@@ -79,6 +120,15 @@ def search(q, kb=None, cfg=None):
 # ---- 订单与办理 ----
 def mine(cust):
     return [oid for oid, o in W["orders"].items() if o["c"] == cust]
+
+
+def resolve(cust, ref):
+    """顾客说的可能是单号，也可能是商品名（“全屋套装”“AX3000 那个”）；由系统对到本人的单号，对不上或对上多张返回空。"""
+    ref = (ref or "").strip()
+    if ref in W["orders"]:
+        return ref
+    got = [oid for oid in mine(cust) if any(w in ref for w in W["orders"][oid]["item"].split() if w != "路由器") or ref and ref in W["orders"][oid]["item"]]
+    return got[0] if len(got) == 1 else ""
 
 
 def submit(kind, oid, slot=""):
