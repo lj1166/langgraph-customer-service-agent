@@ -1,6 +1,6 @@
 <!-- 知识库：客服答问题只能用这里的资料。能新建、修改、停用、删除，步骤可以配截图；右边“试一下”看顾客一句话会找到哪几条 -->
 <template>
-  <div class="kb">
+  <div v-if="live.checked" class="kb">
     <div class="top">
       <div><h2>知识库</h2><p>客服回答只能用这里的资料；改完马上生效，顾客下一句就按新的答。</p></div>
       <div class="r"><ElInput v-model="kw" placeholder="搜标题、答案、问法" clearable style="width: 220px"><template #prefix><ArtSvgIcon icon="ri:search-line" /></template></ElInput><ElButton type="primary" data-act="new" @click="edit()"><ArtSvgIcon icon="ri:add-line" class="mr-1" />新建一条</ElButton></div>

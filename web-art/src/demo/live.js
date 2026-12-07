@@ -192,7 +192,7 @@ async function pull() {
 live.ready = (async () => {
   if (!/^https?:/.test(location.protocol) || window.__demo) return false
   try {
-    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 1500)
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 8000)   // 网页是后端发的，后端一定在；等久一点，免得慢的时候误退回演示版
     const r = await fetch(API + '/info', { signal: ctl.signal })
     if (!r.ok) return false
     live.on = true
