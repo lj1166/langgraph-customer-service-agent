@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import time
+from datetime import datetime, timedelta
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 import brain
+import library
 import ops
 import runlog
 import world
@@ -465,6 +467,8 @@ def info():
 KB_FILE = os.getenv("KB_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kb.json"))
 if KB_FILE and os.path.exists(KB_FILE):
     world.W.live["kb"] = json.load(open(KB_FILE, encoding="utf-8"))
+for _k in world.W.live["kb"]:          # 早先存的资料没有分类，按初始分好的补上
+    _k.setdefault("cat", world.CAT0.get(_k["id"], "未分类"))
 
 
 def save_kb():
@@ -486,25 +490,80 @@ class Entry(BaseModel):
     asks: list = []
     steps: list = []       # [{"t": 这一步怎么做, "img": "/files/xx.png"}]
     on: bool = True
+    cat: str = "未分类"
 
 
 @api.post("/api/kb")
 def kb_save(b: Entry):
-    """新建或修改一条。保存后顾客那边马上按新的答。"""
+    """新建或修改一条。保存后顾客那边马上按新的答。改之前的样子记进改动记录，可以退回。"""
     if not b.t.strip() or not b.a.strip():
         raise HTTPException(400, "标题和答案都要填")
     items = world.W.live["kb"]
     e = {"t": b.t.strip(), "a": b.a.strip(), "src": b.src.strip() or "客服运营补充", "on": b.on, "up": world.now_day(),
-         "asks": [x.strip() for x in b.asks if x.strip()], "steps": [x for x in b.steps if (x.get("t") or "").strip()]}
+         "cat": b.cat.strip() or "未分类", "asks": list(dict.fromkeys(x.strip() for x in b.asks if x.strip())),
+         "steps": [x for x in b.steps if (x.get("t") or "").strip()]}
     old = next((x for x in items if x["id"] == b.id), None)
     if old:
+        keep = {x: old.get(x) for x in HIST}
+        if any(keep[x] != e.get(x) for x in HIST):
+            old["hist"] = ([{"at": library.now(), **keep}] + old.get("hist", []))[:12]
         old.update(e)
     else:
         n = max([int(x["id"][1:]) for x in items if x["id"][1:].isdigit()] + [0]) + 1
-        old = {"id": f"k{n}", **e}
+        old = {"id": f"k{n}", **e, "hist": []}
         items.append(old)
     save_kb()
     return old
+
+
+HIST = ("t", "a", "src", "cat", "asks", "steps", "on")   # 改动记录存这些
+
+
+@api.get("/api/kb/stats")
+def kb_stats():
+    """每条知识被用了几次、用了以后答好没有、顾客点了几次“没解决”或“图对不上”、最近 7 天每天几次、顾客最近的原话。"""
+    by_t = {k["t"]: k["id"] for k in world.W.live["kb"]}
+    days = [(datetime.now(world.BJ) - timedelta(days=6 - i)).strftime("%Y-%m-%d") for i in range(7)]
+    out = {}
+    def one(kid):
+        return out.setdefault(kid, {"use": 0, "good": 0, "un": 0, "diff": 0, "last": "", "qs": [], "days": [0] * 7})
+    for r in ops.D["log"]:
+        for t in r["kb"]:
+            if t not in by_t:
+                continue
+            s = one(by_t[t])
+            s["use"] += 1
+            s["good"] += r["out"] in ("AI 答好", "AI 办好")
+            s["last"] = r["at"]
+            if r["at"][:10] in days:
+                s["days"][days.index(r["at"][:10])] += 1
+            if r["q"] not in s["qs"]:
+                s["qs"].insert(0, r["q"])
+    for n in ops.D["needs"]:
+        key = n.get("key") or ""
+        if key.startswith(("un:", "diff:")) and n.get("target"):
+            one(n["target"])["un" if key.startswith("un:") else "diff"] += n["cnt"]
+    for s in out.values():
+        s["qs"] = s["qs"][:8]
+    return out
+
+
+class AskFor(BaseModel):
+    t: str = ""
+    a: str = ""
+    asks: list = []
+
+
+@api.post("/api/kb/asks")
+def kb_asks(b: AskFor):
+    """AI 补问法：照标题和答案，想顾客还会怎么问（口语、错别字、只说现象不说名词的）。"""
+    j = ops._llm_json(f"客服知识：{b.t}\n答案：{b.a}\n已有问法：{b.asks}\n"
+                      "顾客还会怎么问这件事？写 8 种和已有问法不重复的说法：口语、短句、只说现象不说专业名词的、带点错别字的都要有，每种不超过 14 个字。"
+                      "只回 JSON：{\"asks\": [\"...\"]}")
+    if j is None:
+        raise HTTPException(503, "没配模型，补不了问法")
+    have = set(b.asks)
+    return [x.strip() for x in j.get("asks", []) if isinstance(x, str) and x.strip() and x.strip() not in have][:8]
 
 
 @api.delete("/api/kb/{kid}")
@@ -519,17 +578,133 @@ def kb_del(kid: str):
 
 class Ask(BaseModel):
     q: str
+    min: Optional[float] = None      # 试别的门槛：不填就用画布上配的
+    vmin: Optional[float] = None
+
+
+def _cfg(b):
+    cfg = dict(world.W.live["cfg"])
+    if b.min is not None:
+        cfg["min"] = b.min
+    if b.vmin is not None:
+        cfg["vmin"] = b.vmin
+    return cfg
+
+
+def _probe(q, cfg):
+    rows = world.scores(q, world.W.live["kb"], cfg)
+    hits = [x for x in rows if x["hit"]][:cfg["topk"]]
+    return {"min": cfg["min"], "vmin": cfg.get("vmin"), "topk": cfg["topk"], "vector": bool(world._embedder()),
+            "rows": [{"id": x["k"]["id"], "t": x["k"]["t"], "on": x["k"]["on"], "lex": x["lex"], "vec": x["vec"],
+                      "hit": x["hit"], "used": x in hits} for x in rows]}
 
 
 @api.post("/api/kb/test")
 def kb_test(b: Ask):
     """试一下：这句话会找到哪几条，两种分数各多少，门槛是多少。"""
-    cfg = world.W.live["cfg"]
-    rows = world.scores(b.q, world.W.live["kb"], cfg)
-    hits = [x for x in rows if x["hit"]][:cfg["topk"]]
-    return {"min": cfg["min"], "vmin": cfg.get("vmin"), "topk": cfg["topk"], "vector": bool(world._embedder()),
-            "rows": [{"id": x["k"]["id"], "t": x["k"]["t"], "on": x["k"]["on"], "lex": x["lex"], "vec": x["vec"],
-                      "hit": x["hit"], "used": x in hits} for x in rows]}
+    return _probe(b.q, _cfg(b))
+
+
+class Batch(BaseModel):
+    qs: list
+    min: Optional[float] = None
+    vmin: Optional[float] = None
+
+
+@api.post("/api/kb/batch")
+async def kb_batch(b: Batch):
+    """一次试一批问题：每句找到哪几条、最高分多少。可以带一组试用门槛，和现在的门槛对比。"""
+    qs = [q.strip() for q in b.qs if q.strip()][:40]
+    def run(cfg):
+        out = []
+        for q in qs:
+            r = _probe(q, cfg)
+            top = r["rows"][0] if r["rows"] else None
+            out.append({"q": q, "used": [{"id": x["id"], "t": x["t"]} for x in r["rows"] if x["used"]],
+                        "top": top and {"t": top["t"], "lex": top["lex"], "vec": top["vec"]}})
+        return out
+    cur = world.W.live["cfg"]
+    res = {"min": cur["min"], "vmin": cur.get("vmin"), "now": await asyncio.to_thread(run, dict(cur))}
+    if b.min is not None or b.vmin is not None:
+        t = _cfg(b)
+        res.update(tmin=t["min"], tvmin=t.get("vmin"), trial=await asyncio.to_thread(run, t))
+    return res
+
+
+@api.get("/api/kb/asked")
+def kb_asked():
+    """顾客最近真问过的话（去重），检索测试可以一键拿来试。"""
+    return list(dict.fromkeys(r["q"] for r in reversed(ops.D["log"]) if not r["q"].startswith("（")))[:30]
+
+
+# ---------------- 资料库 ----------------
+@api.get("/api/docs")
+def docs():
+    return [library.view(d) for d in library.D["docs"]]
+
+
+@api.post("/api/docs")
+async def doc_add(req: Request, name: str):
+    """网页把文件内容 POST 过来（?name=原文件名）：读出文字，按标题切好段。"""
+    data = await req.body()
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(413, "文件不能超过 20 MB")
+    try:
+        return library.view(await asyncio.to_thread(library.add, name, data))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"文件读不出来：{e}")
+
+
+def _doc(did):
+    d = library.get(did)
+    if not d:
+        raise HTTPException(404, "没有这份资料")
+    return d
+
+
+class Split(BaseModel):
+    by: str = "title"       # title 按标题 / para 按段落
+    size: int = 300
+
+
+@api.post("/api/docs/{did}/split")
+def doc_split(did: str, b: Split):
+    """换一种切法重新切。已经收进知识库的知识不受影响。"""
+    d = _doc(did)
+    d.update(by="para" if b.by == "para" else "title", size=max(80, min(1200, b.size)))
+    library.chunk(d)
+    library.save()
+    return library.view(d)
+
+
+@api.delete("/api/docs/{did}")
+def doc_del(did: str):
+    _doc(did)
+    library.D["docs"] = [x for x in library.D["docs"] if x["id"] != did]
+    library.save()
+    return {"ok": True}
+
+
+class Piece(BaseModel):
+    i: int
+
+
+@api.post("/api/docs/{did}/draft")
+def doc_draft(did: str, b: Piece):
+    """把一段原文拟成一条知识（标题、答案、顾客会怎么问、分类），只许用原文里有的；人看过再保存。"""
+    d = _doc(did)
+    c = next((x for x in d["chunks"] if x["i"] == b.i), None)
+    if not c:
+        raise HTTPException(404, "没有这一段")
+    j = ops._llm_json(f"下面是资料原文（{c['cite']}）：\n{c['x']}\n\n把它写成一条客服知识，只能用原文里有的内容，不许补充。"
+                      f"分类从这几个里选一个：{'、'.join(world.CATS)}。只回 JSON："
+                      "{\"t\": \"标题，不超过 12 个字，写顾客关心的事\", \"a\": \"答案，先结论再步骤，不超过 150 字\", "
+                      "\"asks\": [\"顾客会怎么问，5 种口语说法\"], \"cat\": \"分类\"}") or {}
+    cat = j.get("cat") if j.get("cat") in world.CATS else "未分类"
+    return {"t": (j.get("t") or c["t"])[:20], "a": j.get("a") or c["x"], "src": c["cite"], "cat": cat,
+            "asks": [x for x in j.get("asks", []) if isinstance(x, str)][:8], "steps": [], "on": True, "ai": bool(j)}
 
 
 @api.get("/api/orders/{cust}")
@@ -628,10 +803,11 @@ def need_publish(nid: str):
     items = world.W.live["kb"]
     k = next((x for x in items if x["id"] == n.get("target")), None)
     if k:
+        k["hist"] = ([{"at": library.now(), **{x: k.get(x) for x in HIST}}] + k.get("hist", []))[:12]
         k.update(a=n["draft"]["a"], asks=list(dict.fromkeys(k["asks"] + n["draft"]["asks"])), up=world.now_day())
     else:
         k = {"id": "k" + str(max([int(x["id"][1:]) for x in items if x["id"][1:].isdigit()] + [0]) + 1), "on": True, "steps": [],
-             "up": world.now_day(), **{x: n["draft"][x] for x in ("t", "a", "src", "asks")}}
+             "up": world.now_day(), "cat": "未分类", "hist": [], **{x: n["draft"][x] for x in ("t", "a", "src", "asks")}}
         items.append(k)
     save_kb()
     n.update(st="已发布", fresh=False, kid=k["id"])

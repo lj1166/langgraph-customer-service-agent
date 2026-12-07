@@ -222,7 +222,22 @@ live.ready = (async () => {
 export const kbList = async () => (S.kb = await j('/kb'))
 export const kbSave = async (e) => { const r = await j('/kb', e); await kbList(); return r }
 export const kbDel = async (id) => { const r = await fetch(API + '/kb/' + id, { method: 'DELETE' }); if (!r.ok) throw new Error(await r.text()); await kbList() }
-export const kbTest = (q) => j('/kb/test', { q })
+export const kbTest = (q, t) => j('/kb/test', { q, ...(t || {}) })
+export const kbStats = () => j('/kb/stats')
+export const kbAsks = (e) => j('/kb/asks', { t: e.t, a: e.a, asks: e.asks })
+export const kbBatch = (qs, t) => j('/kb/batch', { qs, ...(t || {}) })
+export const kbAsked = () => j('/kb/asked')
+export const cfgNow = async () => (await j('/cfg')).cfg
+// 资料库：上传的手册切成段，一段一段收成知识
+export const docList = () => j('/docs')
+export async function docAdd(file) {
+  const r = await fetch(API + '/docs?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+  if (!r.ok) throw Object.assign(new Error(await r.text()), { status: r.status })
+  return r.json()
+}
+export const docSplit = (id, by, size) => j(`/docs/${id}/split`, { by, size })
+export const docDraft = (id, i) => j(`/docs/${id}/draft`, { i })
+export async function docDel(id) { const r = await fetch(API + '/docs/' + id, { method: 'DELETE' }); if (!r.ok) throw new Error(await r.text()) }
 
 // ---- 页面埋点：每几秒把新增的次数报给后端（所有窗口合起来算，看板用） ----
 let sent = null

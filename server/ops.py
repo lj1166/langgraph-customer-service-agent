@@ -1,7 +1,7 @@
 """运营数据：看板和需求卡用。
 - 每一轮顾客对话记一条：问了什么、从哪进来、想做什么、最后怎样、用了哪条知识、调了哪些接口。
 - 顾客想要但没得到的（没答上、听懂了但没这功能、点了“没解决”“我这里不一样”）自动收成需求卡：
-  意思相近的归一张；去还没收进知识库的原始资料里找依据，找到才让 AI 拟一条资料，找不到留空不编；
+  意思相近的归一张；去资料库里还没收进知识库的段落（library.py）找依据，找到才让 AI 拟一条资料，找不到留空不编；
   拟好的用顾客原话在沙盒里重问一遍，改之前、改之后对比给人看；人点发布才进知识库。
 数据存 OPS_FILE（默认 server/data/ops.json），后端重启还在。
 """
@@ -12,6 +12,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
+import library
 import world
 
 FILE = os.getenv("OPS_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ops.json"))
@@ -112,20 +113,6 @@ def track(delta):
 
 
 # ---------------- 需求卡 ----------------
-# 原始资料：产品手册里还没收进知识库的几页。AI 拟稿只许用这里的原文，找不到就不拟
-RAW = [
-    {"src": "产品手册第 12 页", "t": "访客网络",
-     "x": "访客网络：登录设置页，点左侧“访客网络”，打开开关，设置访客 Wi-Fi 的名称和密码，点“保存”，再把访客名称和密码告诉客人。"
-          "访客设备只能上网，不能访问家里的电脑、摄像头等设备，家里的主 Wi-Fi 密码不用告诉别人。"},
-    {"src": "产品手册第 16 页", "t": "子路由指示灯",
-     "x": "子路由指示灯：蓝灯常亮表示和主路由组网正常；黄灯常亮表示离主路由太远、信号弱，把子路由往主路由方向挪近一些，等黄灯变蓝；"
-          "红灯常亮表示没有连上主路由，长按子路由背面的配对键 3 秒，等指示灯闪白后重新配对。"},
-    {"src": "产品手册第 22 页", "t": "更换宽带运营商",
-     "x": "换了宽带运营商：把新光猫的网线插到路由器的 WAN 口，登录设置页，进“网络设置 → 上网方式”，"
-          "按新运营商给的宽带账号密码选“宽带拨号”，或者光猫已拨号时选“自动获取”，保存即可，Wi-Fi 名称密码等其他设置不用改。"},
-]
-
-
 def _sim(a, b):
     """两句话像不像：有向量用向量，没有用说法重合度。"""
     if world._embedder():
@@ -227,8 +214,9 @@ def prepare(n):
 def _draft(n):
     """去原始资料里找依据，找到才让 AI 照原文拟一条；找不到留空。"""
     words = "；".join(n["words"][:5])
-    best = max(RAW, key=lambda r: max(_sim(w, r["t"] + "：" + r["x"]) for w in n["words"][:5]))
-    score = max(_sim(w, best["t"] + "：" + best["x"]) for w in n["words"][:5])
+    raw = library.raw()
+    best = max(raw, key=lambda r: max(_sim(w, r["t"] + "：" + r["x"]) for w in n["words"][:5]), default=None)
+    score = max(_sim(w, best["t"] + "：" + best["x"]) for w in n["words"][:5]) if best else 0
     if score < (0.5 if world._embedder() else 0.15):
         n.update(draft=None, by="没有可用依据，答案留空", busy=False)
         save()
