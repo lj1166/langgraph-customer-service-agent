@@ -62,6 +62,9 @@ def _sync(coll, items):
     c = _client()
     with _lock:
         have = c.collection_exists(coll)
+        if have and coll not in _s["h"] and c.get_collection(coll).config.optimizer_config.default_segment_number != 1:
+            c.delete_collection(coll)      # 早先按默认（每个 CPU 核一个分段，各自预占几十 MB 磁盘）建的，删了按小配置重建
+            have = False
         if not have:
             _s["h"][coll] = {}
         elif coll not in _s["h"]:
@@ -81,7 +84,10 @@ def _sync(coll, items):
             part = new[at:at + 32]
             vs = embed([t for _, t, _ in part])
             if not have:
-                c.create_collection(coll, vectors_config=M.VectorParams(size=len(vs[0]), distance=M.Distance.COSINE))
+                # 数据量小：一个分段、小日志，免得每个 CPU 核一个分段各自预占几十 MB 磁盘
+                c.create_collection(coll, vectors_config=M.VectorParams(size=len(vs[0]), distance=M.Distance.COSINE),
+                                    optimizers_config=M.OptimizersConfigDiff(default_segment_number=1),
+                                    wal_config=M.WalConfigDiff(wal_capacity_mb=4))
                 have = True
             c.upsert(coll, points=[M.PointStruct(id=i, vector=v, payload={**p, "text": t, "h": _fp(t), "ph": _fp(p)})
                                    for (i, t, p), v in zip(part, vs)])
