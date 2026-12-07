@@ -31,7 +31,7 @@ def show(m):
     if isinstance(m, HumanMessage):
         return None if m.content.startswith("【系统核对】") else {"id": m.id, "who": "me", "text": m.content}
     if isinstance(m, AIMessage) and not m.tool_calls and (m.content or m.additional_kwargs.get("card")):
-        return {"id": m.id, "who": m.additional_kwargs.get("from", "ai"), "text": m.content, "card": m.additional_kwargs.get("card")}
+        return {"id": m.id, "who": m.additional_kwargs.get("from", "ai"), "text": m.content.strip(), "card": m.additional_kwargs.get("card")}
     return None
 
 
@@ -78,8 +78,32 @@ class Tap(BaseModel):
     text: str = ""
 
 
+def held(thread):
+    """人工已经接手的交接卡：这时顾客说的话直接给人工，AI 不插话。"""
+    return next((c for c in world.W["cases"] if c.get("thread") == thread and c["st"] == "处理中"), None)
+
+
+def append(thread, msg):
+    """往对话里补一条消息（人工的话、顾客给人工的补充），不触发 AI。"""
+    if G.get_state(cfg(thread)).values:
+        G.update_state(cfg(thread), {"messages": [msg]}, as_node="human")
+
+
+async def quiet(thread):
+    async def gen():
+        yield {"event": "done", "data": json.dumps(snapshot(thread), ensure_ascii=False)}
+    return EventSourceResponse(gen())
+
+
 @api.post("/api/chat")
 async def chat(b: Say):
+    c = held(b.thread)
+    if c:
+        m = HumanMessage(b.text)
+        append(b.thread, m)
+        c["extra"].append({"t": b.text, "ref": "m:" + (G.get_state(cfg(b.thread)).values["messages"][-1].id), "isNew": 1})
+        c["fresh"].append("补充")
+        return await quiet(b.thread)
     if G.get_state(cfg(b.thread)).interrupts:           # 确认卡还停着，顾客却打字：当作没点、改说别的
         return await run(b.thread, Command(resume={"ok": False, "text": b.text}))
     return await run(b.thread, {"messages": [HumanMessage(b.text)], "cust": b.cust, "thread": b.thread, "checked": 0})
@@ -124,6 +148,39 @@ def relay(cid: str):
     return c
 
 
+@api.post("/api/cases/{cid}/open")
+def open_case(cid: str):
+    """客服点开交接卡：顾客那边看到“客服正在看你的情况”。"""
+    c = case(cid)
+    c["fresh"] = []
+    if c["st"] == "等人工":
+        c["st"] = "处理中"
+        append(c["thread"], AIMessage("客服正在看你的情况。", additional_kwargs={"from": "sys"}))
+    return c
+
+
+class Line(BaseModel):
+    text: str
+
+
+@api.post("/api/cases/{cid}/say")
+def staff_say(cid: str, b: Line):
+    c = case(cid)
+    append(c["thread"], AIMessage(b.text, additional_kwargs={"from": "staff"}))
+    return snapshot(c["thread"])
+
+
+class Keep(BaseModel):
+    keep: str = "不用"
+
+
+@api.post("/api/cases/{cid}/close")
+def close_case(cid: str, b: Keep):
+    c = case(cid)
+    c.update(keep="不用" if c.get("exc") else b.keep, st="已结案")   # 破例的决定不能变成知识
+    return c
+
+
 @api.post("/api/cases/{cid}/decide")
 async def decide(cid: str, b: Decide):
     c = case(cid)
@@ -156,7 +213,7 @@ def history(thread: str):
 # ---------------- 平台 ----------------
 @api.get("/api/info")
 def info():
-    return {"model": brain.model_name(), "shop": world.SHOP, "kb": len(world.W["kb"]), "cases": len(world.W["cases"])}
+    return {"model": brain.model_name(), "shop": world.SHOP, "kb": len(world.W["kb"]), "cases": len(world.W["cases"]), "fault": world.W["fault"]}
 
 
 @api.get("/api/kb")
@@ -184,3 +241,24 @@ def fault(b: Fault):
 def reset():
     world.reset()
     return {"ok": True}
+
+
+# ---------------- 网页 ----------------
+# 打包好的网页（web-art/dist）由同一个服务提供，开一个程序就能用
+import os  # noqa: E402
+
+from fastapi.responses import FileResponse  # noqa: E402
+
+DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web-art", "dist", "index.html")
+
+
+@api.get("/favicon.ico")
+def icon():
+    return FileResponse(os.path.join(os.path.dirname(DIST), "..", "public", "favicon.ico"))
+
+
+@api.get("/")
+def page():
+    if not os.path.exists(DIST):
+        raise HTTPException(404, "网页还没打包：到 web-art 目录运行 npx vite build")
+    return FileResponse(DIST)

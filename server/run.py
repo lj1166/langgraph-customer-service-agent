@@ -165,5 +165,20 @@ brain.think = real
 expect("超期那单转人工", world.W["cases"] and world.W["cases"][0]["order"] == "R1002")
 expect("没超期那单没被直接办掉，而是出确认卡", not world.W["done"] and c.card and c.card["title"] == "确认退货")
 
+scene("模型直接转人工（没走退货）：系统从原话对出订单和意图，交接卡照样能“同意退货”")
+once = [0]
+
+
+def to_human(messages, ctx=""):
+    once[0] += 1
+    return AIMessage("", tool_calls=[_call("transfer_to_human", reason="已过退货期")]) if once[0] == 1 else real(messages, ctx)
+
+
+brain.think = to_human
+c = Chat().say("全屋套装我要退货")
+brain.think = real
+cs = world.W["cases"][0] if world.W["cases"] else {}
+expect("交接卡对上 R1002、意图是退货、标题是否破例退货", cs.get("order") == "R1002" and cs.get("intent") == "return" and cs.get("title") == "是否破例退货")
+
 print(f"\n{ok_n} 项通过，{bad_n} 项没过（模型：{brain.model_name()}）")
 sys.exit(1 if bad_n else 0)

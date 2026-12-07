@@ -27,6 +27,7 @@
         <div class="cb"><ElInput id="reply" v-model="draft" type="textarea" :rows="3" resize="none" placeholder="回复顾客，或点“还缺”自动拟好" :disabled="c.st != '处理中'" /><ElButton type="primary" :disabled="!draft" @click="send">发给顾客</ElButton></div>
       </div>
     </div>
+    <div v-else class="none"><ArtSvgIcon icon="ri:inbox-2-line" /><b>还没有转过来的事</b><p>智能客服办不了、或顾客要找人时，会整理成交接卡出现在这里。</p></div>
   </div>
 </template>
 <script setup lang="ts">
@@ -68,6 +69,7 @@
   .desk { display: flex; flex-direction: column; height: 100%; overflow: hidden; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 22px; }
   .tabs { display: flex; flex-shrink: 0; gap: 10px; padding: 14px 16px 0; overflow-x: auto; scrollbar-width: none; }
   .tb { display: flex; flex: 0 0 auto; gap: 10px; align-items: center; min-width: 250px; padding: 9px 12px; cursor: pointer; background: var(--art-gray-100); border: 1.5px solid transparent; border-radius: 15px; transition: 0.25s; &:hover { background: var(--art-gray-200); } &.on { background: color-mix(in srgb, var(--theme-color) 9%, var(--default-box-color)); border-color: color-mix(in srgb, var(--theme-color) 55%, transparent); } &.fresh { animation: gl 1.4s 4; } .av { display: grid; flex-shrink: 0; place-items: center; width: 36px; height: 36px; font-size: 14px; color: #fff; background: linear-gradient(135deg, #7b9bff, #4f7bf7); border-radius: 12px; } .ti { flex: 1; min-width: 0; b { display: block; font-size: 13.5px; color: var(--art-gray-900); } span { font-size: 12px; color: var(--art-gray-600); white-space: nowrap; } } em { padding: 2px 9px; font-size: 11px; font-style: normal; color: #9a4b12; background: #fff0e2; border-radius: 10px; &.s已结案, &.s已决定 { color: #0b6f63; background: #dcf5f0; } } }
+  .none { display: grid; flex: 1; place-content: center; justify-items: center; gap: 6px; color: var(--art-gray-600); text-align: center; .art-svg-icon { font-size: 40px; color: var(--art-gray-400); } b { font-size: 15px; color: var(--art-gray-800); } p { max-width: 300px; margin: 0; font-size: 13px; line-height: 1.6; } }
   .main { display: flex; flex: 1; gap: 14px; min-height: 0; padding: 14px 16px 16px; }
   .card { flex: 1; min-width: 0; padding: 0 4px 4px 0; overflow: hidden auto; scrollbar-width: thin; }
   .hd { display: flex; gap: 14px; align-items: center; padding: 18px 20px; color: #fff; background: linear-gradient(120deg, #2f55d4, #5b84ff 62%, #7fb2ff); border-radius: 18px; box-shadow: 0 16px 30px -20px #3f6df3; .hl { flex: 1; min-width: 0; } small { padding: 2px 10px; font-size: 11.5px; background: rgb(255 255 255 / 22%); border-radius: 10px; } h3 { margin: 8px 0 3px; font-size: 24px; font-weight: 700; color: #fff; letter-spacing: 1px; } p { margin: 0; font-size: 13.5px; opacity: 0.94; } .hr { position: relative; width: 104px; .pic { height: 74px; padding: 4px; background: rgb(255 255 255 / 92%); border-radius: 15px; } } .lt { position: absolute; right: -6px; bottom: -8px; padding: 2px 10px; font-size: 12px; font-weight: 600; color: #fff; background: #e8590c; border-radius: 11px; &.g { color: #0b6f63; background: #dcf5f0; } } }

@@ -82,5 +82,23 @@ expect("每一步都有检查点", len(h) >= 6 and all(x["checkpoint"] for x in 
 print("■ 平台信息")
 expect("能看到当前模型", C.get("/api/info").json()["model"] == "规则顶替")
 
+print("■ 人工台：点开、回话、接手后顾客补充、结案")
+C.post("/api/reset")
+sse("/api/chat", {"thread": "a5", "text": "我要找人工"})
+cid = C.get("/api/cases").json()[0]["id"]
+c0 = C.get("/api/cases").json()[0]
+expect("交接卡有标题、一句话、事实带出处链接", c0["title"] and c0["one"] and all(f.get("ref") for f in c0["facts"]))
+C.post(f"/api/cases/{cid}/relay")
+expect("点开后变成处理中", C.post(f"/api/cases/{cid}/open").json()["st"] == "处理中")
+expect("顾客那边看到“客服正在看”", any(m["who"] == "sys" for m in C.get("/api/thread/a5").json()["messages"]))
+st = C.post(f"/api/cases/{cid}/say", json={"text": "您好，我是人工客服小周"}).json()
+expect("人工的话进了对话", st["messages"][-1] == {**st["messages"][-1], "who": "staff", "text": "您好，我是人工客服小周"})
+evs = sse("/api/chat", {"thread": "a5", "text": "路由器是上周买的"})
+expect("人工接手后 AI 不插话：没有走任何节点", not [e for e, d in evs if e == "step"])
+expect("顾客补充进了交接卡", C.get("/api/cases").json()[0]["extra"][-1]["t"] == "路由器是上周买的")
+evs = sse(f"/api/cases/{cid}/decide", {"decision": "已解答", "why": "已说明办法"})
+expect("决定发给顾客", any(m["who"] == "staff" and "已解答" in m["text"] for m in done(evs)["messages"]))
+expect("结案", C.post(f"/api/cases/{cid}/close", json={"keep": "存为新知识"}).json()["st"] == "已结案")
+
 print(f"\n{ok_n} 项通过，{bad_n} 项没过")
 sys.exit(1 if bad_n else 0)

@@ -2,9 +2,23 @@
 // 页面用到的动作，从引擎补齐
 import * as E from './engine.js'
 import { S, start, startReturn, pickSlot, handoff, uid, ai } from './engine.js'
+import * as L from './live.js'
 export * from './engine.js'
+export { live } from './live.js'
+// 有后端就走真流程，没有（离线双击打开）就走演示引擎
+const pick2 = (name, demo) => (...a) => (L.live.on ? L[name] : demo)(...a)
+export const say = pick2('say', E.say)
+export const confirmOp = pick2('confirmOp', E.confirmOp)
+export const relayOk = pick2('relayOk', E.relayOk)
+export const openCase = pick2('openCase', E.openCase)
+export const staffSay = pick2('staffSay', E.staffSay)
+export const decide = pick2('decide', E.decide)
+export const closeCase = pick2('closeCase', E.closeCase)
+export const reset = pick2('reset', E.reset)
+export const caseOf = pick2('caseOf', E.caseOf)
 export const startRun = start
 export async function go0(b, m) {
+  if (L.live.on) return L.go0(b, m)
   const [k, o] = b.split(':'); if (m) m.used = b; S.pref.点选++; S.started = true
   if (k === '办退货') { start('点：退货'); return startReturn(o) }
   if (k === '约上门') { start('点：约上门'); return pickSlot(o) }
@@ -22,12 +36,12 @@ export function noteUnsolved(m) {
   ai('抱歉没帮上。要不要转给人工？', { btn: ['转人工'] })
 }
 export const SCENES = [
-  ['超期争议转人工', '看原话怎么飞进交接卡', () => E.say('当时答应 120 平全覆盖，卧室没信号，我要退套装')],
-  ['一句三件事', '拆开，一件件答', () => E.say('套装卧室没信号，能不能退？顺便改下密码')],
-  ['看图改密码', '一步一图', () => E.say('怎么改 Wi-Fi 密码')],
+  ['超期争议转人工', '看原话怎么飞进交接卡', () => say('当时答应 120 平全覆盖，卧室没信号，我要退套装')],
+  ['一句三件事', '拆开，一件件答', () => say('套装卧室没信号，能不能退？顺便改下密码')],
+  ['看图改密码', '一步一图', () => say('怎么改 Wi-Fi 密码')],
   ['直接退货', '确认一次，给单号', () => go0('办退货:R1001')],
   ['接口没回音', '先查再决定，不重复下单', () => { S.fault = 1; go0('约上门:R1002') }],
-  ['帮我选一款', '点三个条件，两款并排', () => E.say('帮我选一款')],
-  ['没答上', '不猜，记成需求', () => E.say('朋友来了不想给密码')],
-  ['查别人的订单', '拦下', () => E.say('帮我查订单 R2001')],
+  ['帮我选一款', '点三个条件，两款并排', () => say('帮我选一款')],
+  ['没答上', '不猜，记成需求', () => say('朋友来了不想给密码')],
+  ['查别人的订单', '拦下', () => say('帮我查订单 R2001')],
 ]

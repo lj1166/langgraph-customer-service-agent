@@ -137,7 +137,11 @@ def guard(s: State):
                 r = {"ok": True, "note": "已给顾客出确认卡，等顾客确认。"}
                 steps.append(step("系统把关", f"本人订单、规则通过，出确认卡"))
         elif n == "transfer_to_human":
-            upd["handoff"] = {"intent": "human", "order": "", "reason": a.get("reason", "顾客要求人工")}
+            # 转人工时由系统从顾客原话里对出是哪一单、想办什么，交接卡才有订单和可选的决定
+            words = said(s)
+            o2 = resolve(cust, oid) or resolve(cust, words) or next((x for x in re.findall(r"R\d{4}", words) if own(x)), "")
+            intent = "return" if re.search(r"退", words) and o2 else "install" if re.search(r"安装|上门", words) and o2 else "human"
+            upd["handoff"] = {"intent": intent, "order": o2, "reason": a.get("reason", "顾客要求人工")}
             r = {"ok": True, "note": "已转人工。"}
             steps.append(step("系统把关", "转人工：" + a.get("reason", "")))
         else:
@@ -256,32 +260,50 @@ def after_do(s: State):
 
 
 # ---------------- 人来定（人） ----------------
+WHO = {"c1": "林*", "c2": "周*"}   # 演示顾客的打码名
+TAIL = {"同意退货": "退款会原路退回，快递上门取件。", "先上门调试": "师傅会先上门调试，不另收费。", "不同意退货": "如果还有新的情况，可以继续补充。"}
+
+
 def human(s: State):
     if s.get("staff"):                                  # 客服运营做了决定，回到流程
         d = s["staff"]
         c = next(x for x in W["cases"] if x["id"] == d["case"])
-        c.update(st="已决定", dec=d["decision"], why=d.get("why", ""))
-        upd = {"staff": None, "messages": [AIMessage(f"处理结果：{d['decision']}。{d.get('why', '')}", additional_kwargs={"from": "staff"})],
+        why = d.get("why", "")
+        c.update(st="已决定", dec=d["decision"], why=why, exc=d["decision"] == "同意退货" and c["title"] == "是否破例退货")
+        text = f"处理结果：{d['decision']}。{why}{'' if re.search(r'[。！]$', why) or not why else '。'}{TAIL.get(d['decision'], '')}"
+        upd = {"staff": None, "messages": [AIMessage(text, additional_kwargs={"from": "staff", "card": {"type": "decision", "dec": d["decision"]}})],
                "steps": [step("人来定", f"客服运营决定：{d['decision']}", "人")]}
         if d["decision"] == "同意退货":
             upd["pending"] = {"kind": "return", "order": c["order"], "slot": "", "reason": "人工破例", "by": "staff"}
         return upd
     h, cust = s["handoff"], s["cust"]
-    o = W["orders"].get(h.get("order", ""))
-    facts = []
+    oid = h.get("order", "")
+    o = W["orders"].get(oid)
+    msgs = [m for m in s["messages"] if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")]
+    last = msgs[-1] if msgs else None
+    over = bool(o) and h.get("intent") == "return" and o["days"] > RETURN_DAYS
+    facts = []                                           # 事实全由系统从订单、资料、原话里取，模型不编
     if o:
-        facts.append({"k": "订单", "v": f"{o['item']}，签收 {o['days']} 天，{o['price']} 元", "src": "系统"})
+        facts.append({"k": "订单", "v": f"{o['item']}，签收 {o['days']} 天，{o['price']} 元", "src": "系统", "ref": "o:" + oid})
     if h.get("intent") == "return":
-        facts.append({"k": "退货规则", "v": f"签收 {RETURN_DAYS} 日内、配件齐全可退", "src": "资料"})
+        facts.append({"k": "退货规则", "v": f"签收 {RETURN_DAYS} 日内、配件齐全可退", "src": "资料", "ref": "k:k4"})
     if h.get("slot"):
-        facts.append({"k": "想约时间", "v": h["slot"], "src": "顾客"})
-    said = [m.content for m in s["messages"] if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")]
-    if said:
-        facts.append({"k": "顾客说的", "v": said[-1][:40], "src": "顾客"})
-    did = sorted({x["n"] for x in s.get("steps", []) if x["n"] in ("系统把关", "办理")})
-    c = {"id": f"C{len(W['cases']) + 1}", "cust": cust, "thread": s.get("thread", ""), "intent": h.get("intent", "human"), "order": h.get("order", ""),
-         "st": "待核对", "at": now(), "reason": h["reason"], "facts": facts, "did": did,
-         "prom": "只说了转人工核实，没有承诺结果"}
+        facts.append({"k": "想约时间", "v": h["slot"], "src": "顾客", "ref": "m:" + (last.id if last else ""), "ed": 1})
+    if last:
+        facts.append({"k": "顾客说的", "v": last.content[:40], "src": "顾客", "ref": "m:" + last.id, "ed": 1})
+    st = s.get("steps", [])
+    did = [x for x, ok in [("查过订单", any("查订单" in t["d"] or "列出本人订单" in t["d"] for t in st)),
+                           ("查过资料", any("查资料" in t["d"] or "预查 → 《" in t["d"] for t in st)),
+                           ("核对过退货规则", h.get("intent") == "return"),
+                           (f"提交过 {sum('次提交' in t['d'] for t in st)} 次", any("次提交" in t["d"] for t in st))] if ok]
+    item = o["item"] if o else ""
+    title = "是否破例退货" if over else {"install": "帮顾客约上门", "return": "帮顾客办退货"}.get(h.get("intent"), "这件事怎么处理")
+    one = (f"要退{item}，已过 {RETURN_DAYS} 天退货期。" if over else f"{item}{NAME.get(h.get('intent'), '')}没有办成。" if "次提交" in h["reason"]
+           else (last.content[:36] if last else h["reason"]))
+    c = {"id": f"C{len(W['cases']) + 1}", "cust": cust, "who": WHO.get(cust, "顾客"), "thread": s.get("thread", ""),
+         "intent": h.get("intent", "human"), "order": oid, "st": "待核对", "at": now(), "reason": h["reason"],
+         "title": title, "one": one, "facts": facts, "did": did, "stuck": h["reason"], "prom": "只说了转人工核实，没有承诺结果",
+         "clash": [], "lack": [], "extra": [], "fresh": ["新"], "dec": "", "why": "", "keep": "", "exc": False}
     W["cases"].insert(0, c)
     return {"handoff": None, "messages": [AIMessage("我这样转告，对吗？", additional_kwargs={"card": {"type": "relay", "case": c["id"]}})],
             "steps": [step("人来定", f"整理交接卡 {c['id']}：{len(facts)} 条事实，原因：{h['reason']}", "人")]}

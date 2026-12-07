@@ -10,4 +10,4 @@ npx vite build      # 产出 dist/index.html，单文件、断网可双击打开
 npx vite            # 开发模式
 ```
 
-> 现状：页面数据还来自 `src/demo/` 里的演示引擎，正在换成接 `../server` 的真后端。
+> 由后端打开（或开发时后端在跑）就走真流程（`src/demo/live.js`）；双击离线打开则用 `src/demo/` 里的演示引擎。
