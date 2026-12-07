@@ -55,8 +55,9 @@ function convert(m) {
   if (c.type === 'relay') return { ...base, type: 'relay', cid: c.case, text: m.text }
   // 普通回复：把“依据：xx”拆出来放到出处；能对上带图步骤的资料就用一步一图展示
   let text = (m.text || '').trim(), src = ''
-  const g = text.match(/[（(]?\s*依据[:：]\s*([^）)\n]+)[）)]?\s*[。.]?\s*$/)
-  if (g) { src = g[1].replace(/，?相关度.*$/, '').trim(); text = text.slice(0, g.index).trim() }
+  // 出处不一定在最后（比如提示词让结尾再加一句），取最后一处“依据”
+  const g = [...text.matchAll(/[（(]?\s*依据[:：]\s*([^）)\n]+)[）)]?\s*[。.]?/g)].pop()
+  if (g) { src = g[1].replace(/，?相关度.*$/, '').trim(); text = (text.slice(0, g.index) + '\n' + text.slice(g.index + g[0].length)).trim().replace(/\n{3,}/g, '\n\n') }
   const k = kbBySrc(src, text)
   if (k && k.steps && k.steps.length) return { ...base, type: 'steps', text, kid: k.id, src: k.src, steps: k.steps, at_: 0 }
   const o = { ...base, type: 'text', text, src: src || undefined, kid: k ? k.id : undefined }
@@ -161,7 +162,12 @@ export const caseOf = (id) => (id ? S.cases.find((c) => c.id === id) || { facts:
 export async function openCase(c) {
   S.curCase = c.id
   await relaying
-  const r = await j(`/cases/${c.id}/open`, {})
+  let r
+  try { r = await j(`/cases/${c.id}/open`, {}) } catch (e) {
+    if (e.status !== 404) throw e
+    S.cases = S.cases.filter((x) => x.id !== c.id); if (S.curCase === c.id) S.curCase = ''   // 从头开始后旧卡已经没了
+    return
+  }
   const t = await j(`/thread/${c.thread}`)
   if (c.thread === S.thread) addFrom(t.messages)
   Object.assign(caseOf(c.id), fixCase(r), { fresh: [] })

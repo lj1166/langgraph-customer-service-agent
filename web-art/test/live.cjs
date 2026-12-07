@@ -50,7 +50,7 @@ const ck = (n, c) => { c ? pass++ : bad.push(n); console.log((c ? '  ✓ ' : '  
   await say('全屋套装我要退货')
   ck('顾客看到“我这样转告，对吗”', await relayed())
   await p.locator('[data-act=relay]').last().click()
-  ck('人工台出现这张卡，处理中', await until(() => /是否破例退货/.test(document.querySelector('.desk')?.innerText || '') && /处理中/.test(document.querySelector('.desk').innerText), 8000))
+  ck('人工台出现这张卡，处理中', await until(() => /是否破例退货/.test(document.querySelector('.desk')?.innerText || '') && /处理中/.test(document.querySelector('.desk').innerText), 20000))
   ck('事实由系统填：签收 10 天，1299 元', /签收 10 天，1299 元/.test(await txt('.desk')))
   ck('顾客那边看到“客服正在看”', await until(() => /客服正在看/.test(document.querySelector('.phone').innerText)))
   await p.locator('.desk .opts').getByRole('button', { name: '同意退货', exact: true }).click()

@@ -15,6 +15,7 @@ const ck = (n, c) => { c ? pass++ : bad.push(n); console.log((c ? '  ✓ ' : '  
   const cls = (id) => p.evaluate((i) => document.querySelector(`[data-node="${i}"]`)?.className || '', id)
   const ask = async (t) => { await p.fill('#tq', t); await p.press('#tq', 'Enter'); await p.waitForTimeout(300); await ended() }
   await fetch(U + 'api/reset', { method: 'POST' })
+  const cfg0 = (await (await fetch(U + 'api/cfg')).json()).cfg   // 结束时还原，免得改过的提示词留在后端
   await p.goto(U + '#/flow'); await until(() => !!document.querySelector('[data-node="agent"]'))
   ck('打开的是六个节点的真流程画布', (await p.locator('.vue-flow__node-g').count()) === 6)
 
@@ -86,6 +87,8 @@ const ck = (n, c) => { c ? pass++ : bad.push(n); console.log((c ? '  ✓ ' : '  
   await p.screenshot({ path: `${out}/flow-6.png` })
   await p.locator('.tp .el-segmented').getByText('走过的量').click()
   ck('走过的量：客服走过 N 次', await until(() => /走过 \d+ 次/.test(document.querySelector('[data-node="agent"]').innerText), 5000))
+
+  await fetch(U + 'api/cfg/publish', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cfg: cfg0, note: ['自测结束还原'] }) })
 
   console.log('■ 页面没报错')
   ck('没有脚本错误', errs.length === 0)
