@@ -53,7 +53,7 @@
           <div class="br"><small>说法重合</small><div><i :style="{ width: r.lex * 100 + '%' }" :class="{ ok: r.lex >= res.min }"></i><s :style="{ left: res.min * 100 + '%' }"></s></div><b>{{ r.lex.toFixed(2) }}</b></div>
           <div v-if="res.vector" class="br"><small>意思相近</small><div><i :style="{ width: r.vec * 100 + '%' }" :class="{ ok: r.vec >= res.vmin }"></i><s :style="{ left: res.vmin * 100 + '%' }"></s></div><b>{{ r.vec.toFixed(2) }}</b></div>
         </div>
-        <p class="nt">两种分数有一种过了竖线就算找到，最多取前 {{ res.topk }} 条。{{ res.vector ? '' : '离线只算说法重合度。' }}一批一起试、换门槛对比，去「检索测试」。</p>
+        <p class="nt">两种分数有一种过了竖线就算找到，最多取前 {{ res.topk }} 条。{{ res.vector ? '意思相近度是把这句话转成向量，去向量库 Qdrant 里比出来的。' : '向量库没连上，只算说法重合度。' }}一批一起试、换门槛对比，去「检索测试」。</p>
         <ElButton v-if="!used.length" class="add" data-act="fill" @click="openEdit(null, q0)"><ArtSvgIcon icon="ri:add-line" class="mr-1" />把这句补成一条知识</ElButton>
       </template>
       <div v-else class="tip">保存一条知识后，会自动用它的第一种问法试一下。</div>

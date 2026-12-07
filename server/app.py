@@ -877,7 +877,8 @@ api.mount("/files", StaticFiles(directory=world.UP), name="files")
 
 
 @api.get("/favicon.ico")
-def icon():
+@api.get("/favicon-{v}.ico")        # 打包后的网页引用带哈希的文件名，同一个图标
+def icon(v: str = ""):
     return FileResponse(os.path.join(PAGE, "favicon.ico"))
 
 
