@@ -1,6 +1,9 @@
 """演示用的网店世界：订单、知识库、办理接口、交接卡。全部虚构，放内存里。"""
 import math
+import copy
 import os
+from collections.abc import MutableMapping
+from contextvars import ContextVar
 import re
 import time
 
@@ -35,7 +38,9 @@ def seed():
              "a": "AX3000 路由器 299 元，适合 80 平以内、20 台设备，自己插上就能用；全屋 Wi-Fi 套装 1299 元，适合 120 平以内、60 台设备，含一次上门布点。超过 120 平资料里没有对应产品。", "src": "商品页参数", "on": True},
             {"id": "k7", "t": "恢复出厂设置（旧款）", "asks": ["恢复出厂"], "a": "旧款长按 RESET 键 8 秒。", "src": "旧款手册", "on": False},
         ],
-        "cfg": {"topk": 3, "min": 0.5, "vmin": 0.52},  # min：说法重合度门槛；vmin：语义相似度门槛（30 题标定）
+        # 画布上能调的配置。min：说法重合度门槛；vmin：语义相似度门槛（30 题标定）；retry：没办成最多再试几次；
+        # ground：回复内容在资料里找得到的比例低于它就算“像是编的”；prompt/model/temp 为空表示用默认
+        "cfg": {"topk": 3, "min": 0.5, "vmin": 0.52, "retry": 2, "ground": 0.5, "prompt": "", "model": "", "temp": None},
         "done": {},      # 已办成的事：kind/单号 → 办理单号，防重复办
         "cases": [],     # 交接卡
         "fault": 0,      # 演示用：0 正常，1 接口没回音但其实办成了，2 一直办不成
@@ -43,12 +48,54 @@ def seed():
     }
 
 
-W = seed()
+class World(MutableMapping):
+    """全局数据。画布调试时每次试跑用自己的一份（沙盒），靠 ContextVar 按请求切换，不会改到顾客那边的订单和交接卡。"""
+    def __init__(self, d):
+        self.live = d
+
+    def _d(self):
+        return _box.get() or self.live
+
+    def __getitem__(self, k):
+        return self._d()[k]
+
+    def __setitem__(self, k, v):
+        self._d()[k] = v
+
+    def __delitem__(self, k):
+        del self._d()[k]
+
+    def __iter__(self):
+        return iter(self._d())
+
+    def __len__(self):
+        return len(self._d())
+
+
+_box = ContextVar("world_box", default=None)
+W = World(seed())
+
+
+def sandbox(fault=0):
+    """按现在的线上数据复制一份给调试用：订单、资料、配置照抄，交接卡清空。"""
+    d = copy.deepcopy(W.live)
+    d.update(cases=[], fault=fault)
+    return d
+
+
+def use(box):
+    """之后（同一个请求里）读写的都是这份数据；返回的令牌用来还原。"""
+    return _box.set(box)
 
 
 def reset():
-    W.clear()
-    W.update(seed())
+    """数据回到初始，已发布的配置保留。调试沙盒里调用就只重置沙盒。"""
+    d = W._d()
+    keep = d.get("cfg")
+    d.clear()
+    d.update(seed())
+    if keep:
+        d["cfg"] = keep
 
 
 # ---- 检索：按说法重合度打分（和样板同一套算法） ----
@@ -144,6 +191,7 @@ def resolve(cust, ref):
 def submit(kind, oid, slot=""):
     """办理接口。返回 (是否有回音, 单号或 None)。fault 用来演示接口出问题。"""
     key = f"{kind}/{oid}"
+    W["calls"] = W.get("calls", 0) + 1     # 接口被调了几次（发布前验“不重复建单”用）
     if W["fault"] == 2:
         return False, None
     if key not in W["done"]:

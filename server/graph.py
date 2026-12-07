@@ -22,8 +22,12 @@ from langgraph.types import interrupt
 import brain
 from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, resolve, search, submit, upfile
 
-RETRY = 2  # 没办成最多再试 2 次
-GROUND = 0.5  # 回复内容在资料里找得到的比例低于它就算“像是编的”（30 题标定）
+def RETRY():
+    return W["cfg"].get("retry", 2)     # 没办成最多再试几次（画布可调）
+
+
+def GROUND():
+    return W["cfg"].get("ground", 0.5)  # 回复内容在资料里找得到的比例低于它就算“像是编的”（30 题标定，画布可调）
 
 
 class State(TypedDict, total=False):
@@ -217,16 +221,23 @@ def grounded(reply, evidence):
     return round(len(b & _bi(evidence)) / len(b), 2) if b else 1.0
 
 
+CLAIM = re.compile(r"已(为您|为你|帮您|帮你|经)?(提交|办好|办理|申请|预约|约好|生成)|提交成功")
+
+
 def check(s: State):
     msgs = s["messages"]
     reply = msgs[-1]
+    p = s.get("pending")
+    if p and CLAIM.search(reply.content):   # 还在等顾客确认，回复却说“已提交”：顾客会以为办了，由系统改写
+        return {"messages": [AIMessage(f"{NAME.get(p['kind'], '这件事')}还没提交：请核对下面的信息，确认后我马上办。", id=reply.id)],
+                "steps": [step("回话核对", f"还没办却说“{CLAIM.search(reply.content).group(0)}”，改成请顾客确认", "拦下")]}
     ctx, _ = context(s)
     turn = msgs[max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage)):]
     ref = ctx + " " + " ".join(str(m.content) for m in msgs[:-1] if isinstance(m, (ToolMessage, HumanMessage)) or m.additional_kwargs.get("card")) + " 7 天"
     bad = [t for t in set(TOKEN.findall(reply.content)) if t.replace(" ", "") not in ref.replace(" ", "")]
     why = f"{'、'.join(bad)} 在办事记录里找不到" if bad else ""
     g = grounded(reply.content, ctx + " " + " ".join(str(m.content) for m in turn[:-1]))
-    if not bad and g < GROUND and len(reply.content) > 40 and not re.search(r"[？?]", reply.content):  # 追问不算事实陈述
+    if not bad and g < GROUND() and len(reply.content) > 40 and not re.search(r"[？?]", reply.content):  # 追问不算事实陈述
         why = f"只有 {g:.0%} 的内容在资料里找得到，像是自己编的"
     if not why:
         return {"steps": [step("回话核对", f"单号金额天数对得上，{g:.0%} 内容有出处")]}
@@ -283,7 +294,7 @@ NAME = {"return": "退货", "install": "上门安装"}
 def do(s: State):
     p, steps = s["pending"], []
     no = None
-    for i in range(1 + RETRY):
+    for i in range(1 + RETRY()):
         echo, no = submit(p["kind"], p["order"], p["slot"])
         steps.append(step("办理", f"第 {i + 1} 次提交" + ("，办成" if echo else "，没有回音")))
         if echo:
@@ -293,10 +304,10 @@ def do(s: State):
         if no:
             break
     if not no:
-        steps.append(step("办理", f"试了 {1 + RETRY} 次，停手", "拦下"))
+        steps.append(step("办理", f"试了 {1 + RETRY()} 次，停手", "拦下"))
         return {"pending": None, "steps": steps,
                 "messages": [AIMessage(f"{NAME[p['kind']]}没有办成，没有产生单子。我帮你转给人工。")],
-                "handoff": {**p, "intent": p["kind"], "reason": f"提交 {1 + RETRY} 次接口都没有回音，核实没有产生单子"}}
+                "handoff": {**p, "intent": p["kind"], "reason": f"提交 {1 + RETRY()} 次接口都没有回音，核实没有产生单子"}}
     finish(p["kind"], p["order"], p["slot"])
     nxt = "快递会上门取件，收到后退款。" if p["kind"] == "return" else f"师傅{p['slot']}上门，会提前电话联系。"
     res = {"type": "result", "title": f"{NAME[p['kind']]}已办好", "no": no, "next": nxt}

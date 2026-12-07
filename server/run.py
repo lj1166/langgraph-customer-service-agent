@@ -197,5 +197,22 @@ brain.think = real
 cs = world.W["cases"][0] if world.W["cases"] else {}
 expect("交接卡对上 R1002、标题是否破例退货", cs.get("order") == "R1002" and cs.get("title") == "是否破例退货")
 
+scene("还在等顾客确认，模型却说“已为您提交”：回话核对改写，免得顾客以为办了")
+once = [0]
+
+
+def claims(messages, ctx=""):
+    once[0] += 1
+    if once[0] == 1:
+        return AIMessage("", tool_calls=[_call("request_return", order_id="R1001")])
+    return AIMessage("已为您提交 AX3000 路由器的退货申请，请等待确认。") if once[0] == 2 else real(messages, ctx)
+
+
+brain.think = claims
+c = Chat().say("我要退 AX3000")
+brain.think = real
+expect("改成“还没提交，请核对”", "还没提交" in c.replies[-1] and not any("已为您提交" in r for r in c.replies))
+expect("照样停在确认卡", bool(c.card))
+
 print(f"\n{ok_n} 项通过，{bad_n} 项没过（模型：{brain.model_name()}）")
 sys.exit(1 if bad_n else 0)

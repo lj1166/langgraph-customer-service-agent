@@ -10,7 +10,9 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from langchain_core.messages import AIMessage, HumanMessage
+from typing import Optional
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
@@ -47,15 +49,18 @@ def snapshot(thread):
             "steps": v.get("steps", []), "waiting": st.interrupts[0].value if st.interrupts else None, "next": list(st.next)}
 
 
-async def run(thread, inp):
-    """跑一轮，每走完一个节点推一条：节点名、这一步做了什么、新出的消息；最后推整段对话的现状。"""
+async def run(thread, inp, conf=None, stop=None):
+    """跑一轮，每走完一个节点推一条：节点名、这一步做了什么、新出的消息；最后推整段对话的现状。
+    调试时 stop 是断点（节点名列表，或 "*" 表示走一步就停），conf 可指定从哪个检查点接着走。"""
     async def gen():
         t0 = time.time()
+        tok = world.use(DBG[thread]) if thread in DBG else None     # 调试用自己的沙盒数据
         try:
-            async for upd in G.astream(inp, cfg(thread), stream_mode="updates"):
+            async for upd in G.astream(inp, conf or cfg(thread), stream_mode="updates", interrupt_before=stop):
                 for node, out in upd.items():
-                    if node == "__interrupt__":
-                        yield {"event": "wait", "data": json.dumps(out[0].value, ensure_ascii=False)}
+                    if node == "__interrupt__":     # 等顾客点确认卡；断点停下时这里是空的
+                        if out:
+                            yield {"event": "wait", "data": json.dumps(out[0].value, ensure_ascii=False)}
                         continue
                     out = out or {}
                     # 客服写的回复要等回话核对过了才算数，所以过程里不推它，最后随现状一起给
@@ -64,6 +69,8 @@ async def run(thread, inp):
                     yield {"event": "step", "data": json.dumps({"node": node, "steps": out.get("steps", []), "messages": msgs}, ensure_ascii=False)}
         except Exception as e:  # 模型接口出错等，告诉网页，不让它一直转圈
             yield {"event": "error", "data": json.dumps({"error": f"{type(e).__name__}: {e}"[:300]}, ensure_ascii=False)}
+        if tok:
+            world._box.reset(tok)
         snap = snapshot(thread)
         snap["secs"] = round(time.time() - t0, 1)
         yield {"event": "done", "data": json.dumps(snap, ensure_ascii=False)}
@@ -239,6 +246,152 @@ def history(thread: str):
                     "steps": len(v.get("steps", [])), "messages": len(v.get("messages", [])),
                     "pending": v.get("pending"), "at": st.created_at})
     return out
+
+
+# ---------------- 画布调试 ----------------
+# 每次“试一句”开一个新线程 d1、d2……，用自己的沙盒数据；断点、走一步、回到某一步改了重跑都靠 LangGraph 的检查点
+DBG = {}
+
+
+class Try(BaseModel):
+    text: str
+    bps: list = []
+    one: bool = False
+    fault: int = 0
+
+
+class Go(BaseModel):
+    thread: str
+    bps: list = []
+    one: bool = False
+    ok: Optional[bool] = None     # 停在顾客确认卡上时，替顾客点“确认 / 先不办”
+
+
+class Fork(BaseModel):
+    thread: str
+    checkpoint: str               # 回到这一步之前
+    text: Optional[str] = None    # 把当时最后一条消息改成这样；不改就原样重跑
+    bps: list = []
+    one: bool = False
+
+
+def stops(b):
+    return "*" if b.one else (b.bps or None)
+
+
+@api.post("/api/debug/start")
+async def dbg_start(b: Try):
+    t = f"d{len(DBG) + 1}"
+    DBG[t] = world.sandbox(b.fault)
+    return await run(t, {"messages": [HumanMessage(b.text)], "cust": "c1", "thread": t, "checked": 0}, stop=stops(b))
+
+
+@api.post("/api/debug/go")
+async def dbg_go(b: Go):
+    st = G.get_state(cfg(b.thread))
+    inp = Command(resume={"ok": bool(b.ok)}) if st.interrupts and b.ok is not None else None
+    return await run(b.thread, inp, stop=stops(b))
+
+
+def dmsg(m):
+    """调试看的消息：连工具调用、工具结果、系统核对提示都给看。"""
+    d = {"id": m.id, "type": m.type, "text": m.content if isinstance(m.content, str) else str(m.content)}
+    if isinstance(m, AIMessage) and m.tool_calls:
+        d["calls"] = [f"{c['name']}({', '.join(f'{k}={v}' for k, v in c['args'].items())})" for c in m.tool_calls]
+    if getattr(m, "name", None):
+        d["name"] = m.name
+    kw = m.additional_kwargs or {}
+    for k in ("card", "from", "media", "seen"):
+        if kw.get(k):
+            d[k] = kw[k]
+    d["edit"] = (m.type == "human" and not d["text"].startswith("【系统核对】")) or (m.type == "ai" and not m.tool_calls and not kw.get("card")) or m.type == "tool"
+    return d
+
+
+def brief(v):
+    return {"messages": [dmsg(m) for m in v.get("messages", [])], "pending": v.get("pending"), "handoff": v.get("handoff"), "checked": v.get("checked", 0)}
+
+
+@api.get("/api/debug/{thread}/timeline")
+def dbg_timeline(thread: str):
+    """当前这条分支从头到现在的每一步：哪个节点、做了什么、写了什么，以及走这一步之前的检查点（回到这里改了重跑用）。"""
+    chain, st = [], G.get_state(cfg(thread))
+    while st:
+        chain.append(st)
+        st = G.get_state(st.parent_config) if st.parent_config else None
+    chain.reverse()
+    out = []
+    for p, c in zip(chain, chain[1:]):
+        src = (c.metadata or {}).get("source")
+        node = "edit" if src == "update" else (p.next[0] if p.next else "")
+        if node in ("", "__start__"):
+            continue
+        pv, cv = p.values or {}, c.values or {}
+        old = {m.id: m for m in pv.get("messages", [])}
+        wrote = [dmsg(m) for m in cv.get("messages", []) if m.id not in old or old[m.id].content != m.content]
+        gone = [dmsg(old[i]) for i in old if i not in {m.id for m in cv.get("messages", [])}]
+        out.append({"node": node, "before": p.config["configurable"]["checkpoint_id"], "after": c.config["configurable"]["checkpoint_id"],
+                    "steps": cv.get("steps", [])[len(pv.get("steps", [])):], "wrote": wrote, "gone": gone,
+                    "pending": [pv.get("pending"), cv.get("pending")], "handoff": [pv.get("handoff"), cv.get("handoff")],
+                    "state": brief(pv), "at": c.created_at})
+    head = G.get_state(cfg(thread))
+    return {"thread": thread, "items": out, "next": list(head.next), "waiting": head.interrupts[0].value if head.interrupts else None,
+            "messages": [x for x in map(show, (head.values or {}).get("messages", [])) if x]}
+
+
+@api.post("/api/debug/fork")
+async def dbg_fork(b: Fork):
+    st = G.get_state({"configurable": {"thread_id": b.thread, "checkpoint_ns": "", "checkpoint_id": b.checkpoint}})
+    base = conf = st.config
+    if b.text is not None:
+        m = st.values["messages"][-1]
+        new = (ToolMessage(b.text, tool_call_id=m.tool_call_id, name=m.name, id=m.id) if m.type == "tool"
+               else type(m)(b.text, id=m.id, additional_kwargs=m.additional_kwargs))
+        tok = world.use(DBG[b.thread]) if b.thread in DBG else None
+        try:
+            conf = G.update_state(base, {"messages": [new]})
+        finally:
+            if tok:
+                world._box.reset(tok)
+    return await run(b.thread, None, conf=conf, stop=stops(b))
+
+
+# ---------------- 画布配置：草稿 → 发布前复测 → 发布 ----------------
+MODELS = ["glm-4-flash", "glm-4-air"]
+CFGLOG = []
+
+
+def full(c):
+    """配置里空着的项填上默认值，网页上看到的就是实际在用的。"""
+    t = c.get("temp")
+    return {**c, "prompt": c.get("prompt") or brain.PROMPT, "model": c.get("model") or os.getenv("MODEL_NAME", ""),
+            "temp": float(os.getenv("MODEL_TEMP", "0.2")) if t is None else t}
+
+
+@api.get("/api/cfg")
+def get_cfg():
+    return {"cfg": full(world.W.live["cfg"]), "ver": len(CFGLOG) + 1, "log": CFGLOG, "models": MODELS, "real": bool(os.getenv("MODEL_API_KEY"))}
+
+
+class Draft(BaseModel):
+    cfg: dict
+    note: list = []
+
+
+@api.post("/api/cfg/check")
+async def cfg_check(b: Draft):
+    """发布前复测：线上和草稿各跑同一批题，再验三条底线。在后台线程里跑，不卡住别的请求。"""
+    import asyncio
+
+    import gate
+    return await asyncio.to_thread(gate.check, full(world.W.live["cfg"]), full({**world.W.live["cfg"], **b.cfg}))
+
+
+@api.post("/api/cfg/publish")
+def cfg_publish(b: Draft):
+    world.W.live["cfg"].update(b.cfg)
+    CFGLOG.insert(0, {"ver": len(CFGLOG) + 2, "at": world.now(), "note": b.note})
+    return get_cfg()
 
 
 # ---------------- 平台 ----------------

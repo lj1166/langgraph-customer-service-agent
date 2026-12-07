@@ -1,10 +1,10 @@
 /* eslint-disable */
 // 真后端连接：页面由后端打开（或开发时有后端）就走真 LangGraph 流程；双击离线打开时退回演示引擎。
 // 做法：把后端的结果写进页面原本就在用的 S（聊天、交接卡、订单、过程），页面组件基本不用改。
-import { watch } from 'vue'
+import { watch, reactive } from 'vue'
 import { S, uid, now, push, msg } from './engine.js'
 
-export const live = { on: false, model: '', ready: null }
+export const live = reactive({ on: false, checked: false, model: '', ready: null })
 const API = '/api'
 
 // 后端的步骤名 → 过程栏显示的样子
@@ -201,4 +201,4 @@ live.ready = (async () => {
     watch(() => S.fault, (v) => { if (quietFault) { quietFault = false; return } j('/fault', { mode: v }).catch(() => {}) })
     return true
   } catch (e) { return false }
-})()
+})().then((v) => { live.checked = true; return v })

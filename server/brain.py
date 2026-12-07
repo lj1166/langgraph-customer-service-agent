@@ -9,7 +9,7 @@ import re
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from tools import TOOLS
-from world import SHOP, SLOTS
+from world import SHOP, SLOTS, W
 
 def _load_env():
     """读 server/.env（不依赖额外的包）。已经在环境里的变量优先。"""
@@ -38,12 +38,16 @@ PROMPT = f"""你是「{SHOP}」网店的客服，店里卖家用路由器和全�
 
 
 def model_name():
-    return os.getenv("MODEL_NAME", "") if os.getenv("MODEL_API_KEY") else "规则顶替"
+    return (W["cfg"].get("model") or os.getenv("MODEL_NAME", "")) if os.getenv("MODEL_API_KEY") else "规则顶替"
+
+
+def prompt():
+    return W["cfg"].get("prompt") or PROMPT
 
 
 def think(messages, ctx=""):
     if os.getenv("MODEL_API_KEY"):
-        return _llm().invoke([SystemMessage(PROMPT + "\n\n" + ctx)] + list(messages))
+        return _llm().invoke([SystemMessage(prompt() + "\n\n" + ctx)] + list(messages))
     return rule(messages)
 
 
@@ -86,12 +90,13 @@ def words(m):
 
 
 def _llm():
-    if "m" not in _cache:
+    t = W["cfg"].get("temp")
+    key = (model_name(), float(os.getenv("MODEL_TEMP", "0.2")) if t is None else float(t))
+    if key not in _cache:          # 按“模型＋发散程度”各建一个，画布改配置、复测草稿时不互相影响
         from langchain_openai import ChatOpenAI
-        m = ChatOpenAI(model=os.getenv("MODEL_NAME"), base_url=os.getenv("MODEL_BASE_URL"),
-                       api_key=os.getenv("MODEL_API_KEY"), temperature=float(os.getenv("MODEL_TEMP", "0.2")), timeout=60)
-        _cache["m"] = m.bind_tools(TOOLS)
-    return _cache["m"]
+        m = ChatOpenAI(model=key[0], base_url=os.getenv("MODEL_BASE_URL"), api_key=os.getenv("MODEL_API_KEY"), temperature=key[1], timeout=60)
+        _cache[key] = m.bind_tools(TOOLS)
+    return _cache[key]
 
 
 # ---------------- 规则顶替 ----------------

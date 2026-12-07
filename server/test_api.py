@@ -122,5 +122,37 @@ sse("/api/chat", {"thread": "a6", "text": "我要找人工", "media": [vid]})
 cs = C.get("/api/cases").json()[0]
 expect("交接卡带上图（含 AI 看图结论）和视频", any(f["k"] == "顾客发的图" and "红灯常亮" in f["v"] for f in cs["facts"]) and any(f["k"] == "顾客发的视频" for f in cs["facts"]))
 
+print("■ 画布调试：断点、走一步、回到某一步改了重跑、沙盒不碰线上数据")
+C.post("/api/reset")
+evs = sse("/api/debug/start", {"text": "密码忘了怎么改", "bps": ["check"]})
+d = done(evs)
+t = d["thread"]
+expect("断点停下不报错", not [x for e, x in evs if e == "error"])
+expect("断点：停在回话核对前", d["next"] == ["check"])
+d = done(sse("/api/debug/go", {"thread": t, "bps": ["check"]}))
+expect("继续：走完", d["next"] == [] and "无线设置" in d["messages"][-1]["text"])
+tl = C.get(f"/api/debug/{t}/timeline").json()
+expect("时间线：客服→系统把关→客服→回话核对", [x["node"] for x in tl["items"]] == ["agent", "guard", "agent", "check"])
+expect("每步记了写了什么", tl["items"][1]["wrote"][0]["type"] == "tool" and tl["items"][0]["wrote"][0].get("calls"))
+before_check = tl["items"][3]["before"]
+d = done(sse("/api/debug/fork", {"thread": t, "checkpoint": before_check, "text": "订单 R9999 已为你改好密码，收费 50 元。"}))
+tl = C.get(f"/api/debug/{t}/timeline").json()
+expect("改了重跑：回话核对拦下编的单号金额，重写后按资料答", any("R9999" in x["d"] and "找不到" in x["d"] for i in tl["items"] for x in i["steps"]) and "无线设置" in d["messages"][-1]["text"])
+expect("时间线里标出“你改了”这一步", [x["node"] for x in tl["items"]][3] == "edit")
+d = done(sse("/api/debug/start", {"text": "我要退 R1001", "one": True}))
+t2 = d["thread"]
+expect("走一步：一开始停在客服前", d["next"] == ["agent"])
+d = done(sse("/api/debug/go", {"thread": t2, "one": True}))
+expect("再走一步：客服走完，停在系统把关前", d["next"] == ["guard"])
+d = done(sse("/api/debug/go", {"thread": t2}))
+expect("停在顾客确认卡上", d["waiting"] and d["waiting"]["card"]["title"] == "确认退货")
+d = done(sse("/api/debug/go", {"thread": t2, "ok": True}))
+expect("替顾客点确认：办好", "TH" in d["messages"][-1]["text"])
+expect("沙盒：线上订单没变、没多出退货单", C.get("/api/orders/c1").json()["R1001"]["st"] == "已签收")
+first = C.get(f"/api/debug/{t}/timeline").json()["items"][0]["before"]
+d = done(sse("/api/debug/fork", {"thread": t, "checkpoint": first, "text": "帮我查订单 R2001"}))
+expect("回到第一步改顾客的话：照样走系统把关、拦下别人的单", any("不是本人订单" in x["d"] for x in d["steps"]))
+expect("调试建的交接卡不进人工台", C.get("/api/cases").json() == [])
+
 print(f"\n{ok_n} 项通过，{bad_n} 项没过")
 sys.exit(1 if bad_n else 0)
