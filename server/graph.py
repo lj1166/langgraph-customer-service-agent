@@ -11,6 +11,7 @@
 import json
 import operator
 import re
+import time
 from typing import Annotated, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
@@ -20,6 +21,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
 import brain
+import runlog
 from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, resolve, search, submit, upfile
 
 def RETRY():
@@ -79,10 +81,10 @@ def media_note(m):
     return out
 
 
-def context(s):
+def context(s, why="按顾客原话预查"):
     """记起顾客＋按原话预查资料：都由系统做，结果放在模型面前，模型不用凭记忆。"""
     orders = [f"{i}：{W['orders'][i]['item']}，签收 {W['orders'][i]['days']} 天，{W['orders'][i]['price']} 元，{W['orders'][i]['st']}，{can_return(W['orders'][i])}" for i in mine(s["cust"])]
-    hits = search(said(s))
+    hits = search(said(s), why=why)
     ref = "\n".join(f"《{k['t']}》{k['a']}（依据：{k['src']}，相关度 {sc}）" for sc, k in hits) or "（按顾客原话没有查到资料）"
     text = "【顾客订单】\n" + ("\n".join(orders) or "（没有订单）") + "\n【参考资料】\n" + ref
     m = lastsaid(s)
@@ -137,12 +139,13 @@ def guard(s: State):
 
     for c in last.tool_calls:
         n, a = c["name"], c["args"]
+        t0, k0 = time.time(), len(steps)
         oid = a.get("order_id", "")
         if oid and oid not in W["orders"] and resolve(cust, oid):   # 模型填的是商品名，系统对到单号
             steps.append(step("系统把关", f"「{oid}」对到本人订单 {resolve(cust, oid)}"))
             oid = resolve(cust, oid)
         if n == "search_kb":
-            hits = search(a.get("query", ""))
+            hits = search(a.get("query", ""), why="search_kb 工具")
             r = {"hits": [{"title": k["t"], "answer": k["a"], "source": k["src"], "score": sc} for sc, k in hits]}
             steps.append(step("系统把关", f"查资料「{a.get('query','')}」→ " + (f"《{hits[0][1]['t']}》{hits[0][0]}" if hits else "没有够格的资料")))
         elif n == "my_orders":
@@ -197,6 +200,9 @@ def guard(s: State):
             steps.append(step("系统把关", "转人工：" + a.get("reason", "")))
         else:
             r = {"error": f"没有 {n} 这个工具。"}
+        mine_ = steps[k0:]
+        runlog.add("tool", t0=t0, ms=round((time.time() - t0) * 1000), name=n, args=a, result=r, call_id=c["id"],
+                  verdict="拦下" if any(x["k"] == "拦下" for x in mine_) else "出错" if r.get("error") else "放行", why=[x["d"] for x in mine_])
         out.append(ToolMessage(J(r), tool_call_id=c["id"], name=n))
     return {"messages": out, "steps": steps, **upd}
 
@@ -229,16 +235,21 @@ def check(s: State):
     reply = msgs[-1]
     p = s.get("pending")
     if p and CLAIM.search(reply.content):   # 还在等顾客确认，回复却说“已提交”：顾客会以为办了，由系统改写
+        runlog.add("check", reply=reply.content, claim=CLAIM.search(reply.content).group(0), verdict="改成请顾客确认")
         return {"messages": [AIMessage(f"{NAME.get(p['kind'], '这件事')}还没提交：请核对下面的信息，确认后我马上办。", id=reply.id)],
                 "steps": [step("回话核对", f"还没办却说“{CLAIM.search(reply.content).group(0)}”，改成请顾客确认", "拦下")]}
-    ctx, _ = context(s)
-    turn = msgs[max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage)):]
+    ctx, _ = context(s, why="回话核对取出处")
+    # 这一轮从顾客说的那句算起；核对退回时塞进去的“【系统核对】”提示不算顾客的新一句，否则重写后会漏掉这一轮查到的资料
+    turn = msgs[max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")):]
     ref = ctx + " " + " ".join(str(m.content) for m in msgs[:-1] if isinstance(m, (ToolMessage, HumanMessage)) or m.additional_kwargs.get("card")) + " 7 天"
     bad = [t for t in set(TOKEN.findall(reply.content)) if t.replace(" ", "") not in ref.replace(" ", "")]
     why = f"{'、'.join(bad)} 在办事记录里找不到" if bad else ""
     g = grounded(reply.content, ctx + " " + " ".join(str(m.content) for m in turn[:-1]))
     if not bad and g < GROUND() and len(reply.content) > 40 and not re.search(r"[？?]", reply.content):  # 追问不算事实陈述
         why = f"只有 {g:.0%} 的内容在资料里找得到，像是自己编的"
+    runlog.add("check", reply=reply.content, tokens=sorted(set(TOKEN.findall(reply.content))), bad=bad, g=g, need=GROUND(), long=len(reply.content) > 40,
+              ask=bool(re.search(r"[？?]", reply.content)), tries=s.get("checked", 0),
+              verdict="通过" if not why else "退回重写" if s.get("checked", 0) < 1 else "换成直说没有" if not bad else "转人工")
     if not why:
         return {"steps": [step("回话核对", f"单号金额天数对得上，{g:.0%} 内容有出处")]}
     if s.get("checked", 0) < 1:
@@ -295,11 +306,15 @@ def do(s: State):
     p, steps = s["pending"], []
     no = None
     for i in range(1 + RETRY()):
-        echo, no = submit(p["kind"], p["order"], p["slot"])
+        with runlog.span("tool", name="提交办理", args={"kind": p["kind"], "order": p["order"], "slot": p["slot"], "第几次": i + 1}) as e:
+            echo, no = submit(p["kind"], p["order"], p["slot"])
+            e["result"], e["verdict"] = {"回音": echo, "单号": no}, "办成" if echo else "没回音"
         steps.append(step("办理", f"第 {i + 1} 次提交" + ("，办成" if echo else "，没有回音")))
         if echo:
             break
-        no = lookup(p["kind"], p["order"])
+        with runlog.span("tool", name="查办成没有", args={"kind": p["kind"], "order": p["order"]}) as e:
+            no = lookup(p["kind"], p["order"])
+            e["result"], e["verdict"] = {"单号": no}, "单子已在" if no else "没有单子"
         steps.append(step("办理", "先查办成没有：" + ("单子已经在，不再提交" if no else "没有单子")))
         if no:
             break

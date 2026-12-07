@@ -173,10 +173,15 @@ def scores(q, kb=None, cfg=None):
     return out
 
 
-def search(q, kb=None, cfg=None):
-    """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。"""
+def search(q, kb=None, cfg=None, why=""):
+    """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。why 是谁在查，记进运行轨迹。"""
+    import runlog
     cfg = cfg or W["cfg"]
-    hits = [(max(x["lex"], x["vec"]), x["k"]) for x in scores(q, kb, cfg) if x["hit"]]
+    with runlog.span("search", why=why, q=q, min=cfg["min"], vmin=cfg.get("vmin", 1), topk=cfg["topk"], vector=bool(_embedder())) as e:
+        sc = scores(q, kb, cfg)
+        hits = [(max(x["lex"], x["vec"]), x["k"]) for x in sc if x["hit"]]
+        e["rows"] = [{"id": x["k"]["id"], "t": x["k"]["t"], "lex": round(x["lex"], 2), "vec": x["vec"], "hit": x["hit"], "on": x["k"]["on"]} for x in sc[:8]]
+        e["used"] = [k["t"] for _, k in hits[:cfg["topk"]]]
     return hits[:cfg["topk"]]
 
 

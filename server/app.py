@@ -20,6 +20,7 @@ from sse_starlette.sse import EventSourceResponse
 
 import brain
 import ops
+import runlog
 import world
 from graph import NODES, build
 
@@ -51,6 +52,28 @@ def snapshot(thread):
             "steps": v.get("steps", []), "waiting": st.interrupts[0].value if st.interrupts else None, "next": list(st.next)}
 
 
+# ---------------- 运行轨迹（双窗演示的详细链路） ----------------
+TRACE = {}      # 线程 → 最近 30 轮，每轮按节点分段：耗时、模型/查资料/工具/核对的原样输入输出、写了什么、状态改了什么
+NODE = {i: (name, kind) for i, name, kind in NODES}
+
+
+def tmsg(m):
+    if m.type == "remove":
+        return {"type": "remove", "id": m.id, "text": ""}
+    d = dmsg(m)
+    if isinstance(m, AIMessage) and m.tool_calls:
+        d["raw_calls"] = [{"name": c["name"], "args": c["args"], "id": c["id"]} for c in m.tool_calls]
+    return d
+
+
+def turn_of(inp, turn):
+    if turn:
+        return turn.get("q") or ("（顾客点了确认）" if turn.get("resume") else "")
+    if isinstance(inp, dict) and inp.get("messages"):
+        return inp["messages"][0].content
+    return "（接着跑）"
+
+
 async def run(thread, inp, conf=None, stop=None, turn=None):
     """跑一轮，每走完一个节点推一条：节点名、这一步做了什么、新出的消息；最后推整段对话的现状。
     调试时 stop 是断点（节点名列表，或 "*" 表示走一步就停），conf 可指定从哪个检查点接着走。"""
@@ -58,20 +81,44 @@ async def run(thread, inp, conf=None, stop=None, turn=None):
         t0 = time.time()
         n0 = len((G.get_state(cfg(thread)).values or {}).get("steps", [])) if turn else 0
         tok = world.use(DBG[thread]) if thread in DBG else None     # 调试用自己的沙盒数据
+        rtok, rec = runlog.start()
+        tr = {"id": f"t{int(t0 * 1000)}", "q": turn_of(inp, turn), "at": world.now(), "t0": t0, "spans": [], "done": False}
+        TRACE.setdefault(thread, []).append(tr)
+        del TRACE[thread][:-30]
+        seen, last = 0, t0
+
+        def cut(node, out):
+            nonlocal seen, last
+            now_ = time.time()
+            name, kind = NODE.get(node, (node, ""))
+            sp = {"node": node, "name": name, "kind": kind, "t0": last, "ms": round((now_ - last) * 1000), "events": rec[seen:],
+                  "steps": out.get("steps", []), "writes": [tmsg(m) for m in out.get("messages", []) if hasattr(m, "type")],
+                  "set": {k: out[k] for k in ("pending", "handoff", "checked", "staff") if k in out}}
+            seen, last = len(rec), now_
+            tr["spans"].append(sp)
         try:
             async for upd in G.astream(inp, conf or cfg(thread), stream_mode="updates", interrupt_before=stop):
                 for node, out in upd.items():
                     if node == "__interrupt__":     # 等顾客点确认卡；断点停下时这里是空的
+                        cut("__interrupt__", {})
+                        tr["spans"][-1].update(name="停下等待", kind="人", wait=out[0].value if out else "断点")
                         if out:
                             yield {"event": "wait", "data": json.dumps(out[0].value, ensure_ascii=False)}
                         continue
                     out = out or {}
+                    cut(node, out)
                     # 客服写的回复要等回话核对过了才算数，所以过程里不推它，最后随现状一起给
                     raw = out.get("messages", []) if node != "agent" and isinstance(out.get("messages"), list) else []
                     msgs = [x for x in map(show, raw) if x]
                     yield {"event": "step", "data": json.dumps({"node": node, "steps": out.get("steps", []), "messages": msgs}, ensure_ascii=False)}
         except Exception as e:  # 模型接口出错等，告诉网页，不让它一直转圈
-            yield {"event": "error", "data": json.dumps({"error": f"{type(e).__name__}: {e}"[:300]}, ensure_ascii=False)}
+            tr["error"] = f"{type(e).__name__}: {e}"[:300]
+            if rec[seen:]:
+                cut("__error__", {})
+                tr["spans"][-1].update(name="出错", kind="代码")
+            yield {"event": "error", "data": json.dumps({"error": tr["error"]}, ensure_ascii=False)}
+        runlog.stop(rtok)
+        tr.update(done=True, ms=round((time.time() - t0) * 1000))
         if tok:
             world._box.reset(tok)
         snap = snapshot(thread)
@@ -82,6 +129,11 @@ async def run(thread, inp, conf=None, stop=None, turn=None):
                                     ai[-1]["text"] if ai else "", snap["waiting"], turn.get("resume", False))
         yield {"event": "done", "data": json.dumps(snap, ensure_ascii=False)}
     return EventSourceResponse(gen())
+
+
+@api.get("/api/trace/{thread}")
+def get_trace(thread: str):
+    return TRACE.get(thread, [])
 
 
 # ---------------- 顾客 ----------------

@@ -1,6 +1,7 @@
 <!-- 智能体实时过程 -->
 <template>
   <div class="trace">
+    <button class="dv" title="切到详细链路：每次调模型、查资料、调工具的原样输入输出和耗时（给开发者调试）" data-act="dev" @click="$emit('dev')"><ArtSvgIcon icon="ri:bug-line" />详细</button>
     <div class="orb" :class="{ busy: !!S.status }" data-orb><span></span><span></span><ArtSvgIcon icon="ri:sparkling-2-fill" /></div>
     <div class="tt">{{ S.status || (run ? (run.res ? '这一轮走完了' : '正在处理') : '等顾客开口') }}</div>
     <div v-if="run" class="q">{{ run.q }}</div>
@@ -19,6 +20,7 @@
 </template>
 <script setup lang="ts">
   import { S } from '@/demo/ui.js'
+  defineEmits(['dev'])
   const META: Record<string, [string, string]> = {
     记起顾客: ['ri:user-heart-line', '代码'], 意图识别: ['ri:mind-map', '模型'], 拆成几件事: ['ri:git-branch-line', '模型'], 缺参追问: ['ri:question-answer-line', '模型'], 知识检索: ['ri:book-open-line', '代码'], 换说法再找: ['ri:loop-left-line', '模型'],
     权限判定: ['ri:shield-keyhole-line', '代码'], 业务办理: ['ri:survey-line', '代码'], 提交办理: ['ri:send-plane-line', '代码'], 核实办成没有: ['ri:search-eye-line', '代码'], 异常兜底: ['ri:alarm-warning-line', '代码'], 自查: ['ri:checkbox-multiple-line', '模型'], 回应并记住: ['ri:chat-smile-3-line', '模型'], 人工交接: ['ri:hand-heart-line', '人'],
@@ -32,7 +34,8 @@
   watch(() => run.value && run.value.path.length, () => nextTick(() => box.value?.scrollTo({ top: 9999, behavior: 'smooth' })))
 </script>
 <style scoped lang="scss">
-  .trace { --m: #4f7bf7; --c: #12a594; --h: #ee7b3c; display: flex; flex-direction: column; align-items: center; height: 100%; padding: 22px 16px 14px; overflow: hidden; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 22px; }
+  .dv { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 3px; align-items: center; padding: 3px 9px; font-size: 11.5px; color: var(--art-gray-600); cursor: pointer; background: var(--art-gray-100); border: 1px solid var(--art-card-border); border-radius: 9px; &:hover { color: var(--theme-color); border-color: var(--theme-color); } }
+  .trace { position: relative; --m: #4f7bf7; --c: #12a594; --h: #ee7b3c; display: flex; flex-direction: column; align-items: center; height: 100%; padding: 22px 16px 14px; overflow: hidden; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 22px; }
   .orb { position: relative; display: grid; flex-shrink: 0; place-items: center; width: 66px; height: 66px; font-size: 27px; color: #fff; background: radial-gradient(circle at 30% 25%, #9ec0ff, #4f7bf7 55%, #3656d8); border-radius: 50%; box-shadow: 0 14px 30px -10px #4f7bf7; animation: br 3.2s ease-in-out infinite; span { position: absolute; inset: 0; border: 2px solid #4f7bf7; border-radius: 50%; opacity: 0; } &.busy { animation-duration: 0.9s; span { animation: wv 1.5s infinite; &:nth-child(2) { animation-delay: 0.7s; } } } }
   .tt { margin-top: 13px; font-size: 14px; font-weight: 600; color: var(--art-gray-900); text-align: center; }
   .q { display: -webkit-box; max-width: 100%; padding: 5px 11px; margin-top: 8px; overflow: hidden; -webkit-line-clamp: 2; font-size: 12px; line-height: 1.5; color: var(--art-gray-700); text-align: center; background: var(--art-gray-200); border-radius: 11px; -webkit-box-orient: vertical; }

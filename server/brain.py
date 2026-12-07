@@ -45,10 +45,27 @@ def prompt():
     return W["cfg"].get("prompt") or PROMPT
 
 
+def _brief(m):
+    d = {"type": m.type, "text": m.content if isinstance(m.content, str) else str(m.content)}
+    if getattr(m, "tool_calls", None):
+        d["calls"] = [{"name": c["name"], "args": c["args"]} for c in m.tool_calls]
+    if getattr(m, "name", None):
+        d["name"] = m.name
+    return d
+
+
 def think(messages, ctx=""):
-    if os.getenv("MODEL_API_KEY"):
-        return _llm().invoke([SystemMessage(prompt() + "\n\n" + ctx)] + list(messages))
-    return rule(messages)
+    """调一次模型。运行轨迹里记下：用的哪个模型和参数、发过去的系统提示和对话、原样回来的内容、用了多少 token。"""
+    import runlog
+    t = W["cfg"].get("temp")
+    sysmsg = prompt() + "\n\n" + ctx
+    with runlog.span("llm", model=model_name(), temp=float(os.getenv("MODEL_TEMP", "0.2")) if t is None else float(t), tools=[x.name for x in TOOLS],
+                    system=sysmsg, input=[_brief(m) for m in list(messages)[-14:]], skipped=max(0, len(messages) - 14)) as e:
+        msg = _llm().invoke([SystemMessage(sysmsg)] + list(messages)) if os.getenv("MODEL_API_KEY") else rule(messages)
+        e["out"] = _brief(msg)
+        e["usage"] = getattr(msg, "usage_metadata", None) or {}
+        e["finish"] = (getattr(msg, "response_metadata", None) or {}).get("finish_reason", "")
+    return msg
 
 
 _cache = {}
@@ -71,12 +88,18 @@ def see(path):
     if "v" not in _cache:
         _cache["v"] = ChatOpenAI(model=os.getenv("VISION_MODEL", "glm-4v-flash"), base_url=os.getenv("MODEL_BASE_URL"),
                                  api_key=os.getenv("MODEL_API_KEY"), temperature=0.1, timeout=60)
+    import runlog
     mt = mimetypes.guess_type(path)[0] or "image/jpeg"
     b64 = base64.b64encode(open(path, "rb").read()).decode()
-    r = _cache["v"].invoke([HumanMessage(content=[{"type": "text", "text": LOOK}, {"type": "image_url", "image_url": {"url": f"data:{mt};base64,{b64}"}}])])
-    t = (r.content or "").strip().splitlines()
-    t = t[0].strip("「」 ") if t else "其他"
-    return t[:60] if re.match(r"(指示灯|设置页)[:：]", t) else "其他"
+    with runlog.span("vision", model=os.getenv("VISION_MODEL", "glm-4v-flash"), prompt=LOOK, file=os.path.basename(path)) as e:
+        r = _cache["v"].invoke([HumanMessage(content=[{"type": "text", "text": LOOK}, {"type": "image_url", "image_url": {"url": f"data:{mt};base64,{b64}"}}])])
+        e["raw"] = r.content
+        e["usage"] = getattr(r, "usage_metadata", None) or {}
+        t = (r.content or "").strip().splitlines()
+        t = t[0].strip("「」 ") if t else "其他"
+        t = t[:60] if re.match(r"(指示灯|设置页)[:：]", t) else "其他"
+        e["out"] = t
+    return t
 
 
 def useful(seen):

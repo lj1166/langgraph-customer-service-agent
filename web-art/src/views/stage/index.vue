@@ -5,10 +5,11 @@
       <ElPopover v-model:visible="pop" trigger="click" width="290" placement="bottom-end"><template #reference><ElButton type="primary"><ArtSvgIcon icon="ri:play-circle-line" class="mr-1" />演示场景</ElButton></template><div class="scs"><div v-for="s in SCENES" :key="s[0]" @click="((pop = false), s[2]())"><b>{{ s[0] }}</b><span>{{ s[1] }}</span></div></div></ElPopover>
       <ElPopover trigger="click" width="280" placement="bottom-end"><template #reference><ElButton>办理接口：{{ ['正常', '没回音一次', '一直失败'][S.fault] }}</ElButton></template><ElRadioGroup v-model="S.fault"><ElRadioButton :value="0">正常</ElRadioButton><ElRadioButton :value="1">没回音一次</ElRadioButton><ElRadioButton :value="2">一直失败</ElRadioButton></ElRadioGroup></ElPopover>
       <ElButton @click="popout"><ArtSvgIcon icon="ri:external-link-line" class="mr-1" />顾客窗口单独打开</ElButton><ElButton @click="reset"><ArtSvgIcon icon="ri:restart-line" class="mr-1" />从头开始</ElButton></div>
-    <div class="body" :class="'v' + mode">
+    <div class="body" :class="['v' + mode, { vdev: dev }]">
       <div v-if="mode != '只看客服'" class="pw"><Phone :hit="link?.id" @handoff="onHandoff" /></div>
-      <Trace class="tw" />
-      <Desk v-if="mode != '只看顾客'" class="dw" :landing="landing" @hover="onHover" />
+      <DevTrace v-if="dev" class="xw" @close="dev = false" />
+      <Trace v-else class="tw" @dev="dev = true" />
+      <Desk v-if="mode != '只看顾客' && !dev" class="dw" :landing="landing" @hover="onHover" />
     </div>
     <svg v-if="link" class="lk"><path :d="link.d" /><circle :cx="link.x" :cy="link.y" r="5" /></svg>
   </div>
@@ -19,9 +20,13 @@
   import Phone from './modules/Phone.vue'
   import Trace from './modules/Trace.vue'
   import Desk from './modules/Desk.vue'
+  import DevTrace from './modules/DevTrace.vue'
   defineOptions({ name: 'Stage' })
   onMounted(() => setTimeout(() => useSettingStore().setMenuOpen(false), 60))
   const mode = ref('双窗'), pop = ref(false)
+  // 详细链路（开发者调试面板）：开着时客服台先收起来，刷新页面还记得
+  const dev = ref((() => { try { return localStorage.getItem('stage-dev') === '1' } catch { return false } })())
+  watch(dev, (v) => { try { localStorage.setItem('stage-dev', v ? '1' : '') } catch {} })
   const landing = ref<{ cid: string; done: any[] } | null>(null)
   const link = ref<any>(null)
   const popout = () => window.open(location.href.split('#')[0] + '#/customer', 'customer', 'width=430,height=880')
@@ -76,10 +81,11 @@
   .stage { position: relative; display: flex; flex-direction: column; height: calc(100vh - 78px); min-height: 600px; }
   .bar { display: flex; flex-shrink: 0; gap: 4px; align-items: center; padding-bottom: 12px; .sp { flex: 1; } }
   .body { display: grid; flex: 1; grid-template-columns: 372px 236px minmax(0, 1fr); gap: 18px; min-height: 0; &.v只看顾客 { grid-template-columns: 390px 300px; justify-content: center; } &.v只看客服 { grid-template-columns: 236px minmax(0, 1fr); } }
-  .pw { min-height: 0; } .tw, .dw { min-height: 0; }
+  .pw { min-height: 0; } .tw, .dw, .xw { min-height: 0; }
+  .body.vdev { grid-template-columns: 372px minmax(0, 1fr); justify-content: stretch; &.v只看客服 { grid-template-columns: minmax(0, 1fr); } }
   .lk { position: fixed; inset: 0; z-index: 2000; width: 100vw; height: 100vh; pointer-events: none; path { fill: none; stroke: #ffa928; stroke-width: 2.5; stroke-dasharray: 7 6; animation: ds 0.6s linear infinite; } circle { fill: #ffa928; } }
   .scs > div { padding: 9px 12px; cursor: pointer; border-radius: 10px; &:hover { background: var(--art-gray-200); } b { display: block; font-size: 13.5px; color: var(--art-gray-900); } span { font-size: 12px; color: var(--art-gray-600); } }
-  @media (width < 1380px) { .body { grid-template-columns: 350px minmax(0, 1fr); .tw { display: none; } } }
+  @media (width < 1380px) { .body { grid-template-columns: 350px minmax(0, 1fr); .tw { display: none; } &.vdev { grid-template-columns: 350px minmax(0, 1fr); } } }
   @keyframes ds { to { stroke-dashoffset: 13; } }
 </style>
 <style>
