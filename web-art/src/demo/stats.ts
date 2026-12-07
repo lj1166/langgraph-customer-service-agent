@@ -1,5 +1,5 @@
 // 看板的样例数据（虚构）：所有图都由同一份数据算出来，数字对得上；演示里新发生的对话实时叠加
-import { S } from './ui.js'
+import { S, live } from './ui.js'
 
 const NOW = new Date()
 export const DAY = [6, 5, 4, 3, 2, 1, 0].map((n) => (n ? '周' + '日一二三四五六'[(NOW.getDay() - n + 7) % 7] : '今天'))
@@ -99,12 +99,15 @@ export function useStats(range: Ref<string>) {
   }))
   return { total, kpi, sankey, trend, heat }
 }
-// 知识被用到的次数（样例 + 真实）
-export const kbUse = computed(() => {
+// 知识被用到的次数（样例 + 真实）：全量和前 6
+export const kbMap = computed(() => {
   const base: Record<string, number> = opt.sample ? { '修改 Wi-Fi 密码': 96, 连不上网怎么办: 81, 卧室信号弱怎么调: 64, 退货规则: 47, 全屋套装覆盖范围: 33, 上门安装说明: 28 } : {}
   if (opt.log.length) real.value.forEach((r: any) => r.kb.forEach((t: string) => (base[t] = (base[t] || 0) + 1)))
   else S.runs.filter((r: any) => r.live).forEach((r: any) => r.path.forEach((p: any) => { const m = /找到《(.+?)》/.exec(p.d || ''); if (m) base[m[1]] = (base[m[1]] || 0) + 1 }))
-  const l = Object.entries(base).sort((a, b) => b[1] - a[1]).slice(0, 6)
+  return base
+})
+export const kbUse = computed(() => {
+  const l = Object.entries(kbMap.value).sort((a, b) => b[1] - a[1]).slice(0, 6)
   return l.length ? l : [['还没有', 0]]
 })
 const T = (k: string) => (opt.track[k] || 0) + (opt.log.length ? 0 : S.pref[k] || S.track[k] || 0)
@@ -112,5 +115,26 @@ const sm = (n: number) => (opt.sample ? n : 0)
 // 页面埋点：看图教学漏斗（样例 + 真实）
 export const funnel = computed(() => [['看到步骤图', sm(214) + T('看到步骤图')], ['翻到第 2 步', sm(187) + T('翻到第 2 步')], ['翻到最后', sm(158) + T('翻到最后')], ['没点“没解决”', sm(141) + Math.max(0, T('翻到最后') - T('点没解决'))]] as [string, number][])
 export const prefs = computed(() => [['点按钮', sm(1840) + T('点选')], ['打字', sm(2105) + T('打字')], ['看图', sm(1312) + T('看图')]] as [string, number][])
-const C = (k: string) => real.value.reduce((a: number, r: any) => a + ((r.calls || {})[k] || 0), 0) + (opt.log.length ? 0 : S.calls[k] || 0)
-export const calls = computed(() => [['检索', sm(682) + C('检索'), sm(41) + C('没找到'), '没找到'], ['订单查询', sm(318) + C('订单查询'), sm(4) + C('越权拦下'), '越权拦下'], ['办理接口', sm(167) + C('办理接口'), sm(5) + C('没回音'), '没回音']] as [string, number, number, string][])
+// ---- 接口监控：三类调用，每天的次数和出问题的次数 ----
+const CALLS: [string, string, number, number, string][] = [['检索', '没找到', 682, 41, '查知识库'], ['订单查询', '越权拦下', 318, 4, '只能查顾客自己的订单'], ['办理接口', '没回音', 167, 5, '退货、约上门的办理']]
+const DAYW = DAY.map((_, d) => BASE[d].reduce((a, x) => a + x.reduce((b, y) => b + y, 0), 0))
+export const apiLog = computed(() => opt.log.filter((r: any) => r.calls && Object.values(r.calls).some((v: any) => v > 0)))
+export function useApi(range: Ref<string>) {
+  const days = computed(() => (range.value === '今天' ? [6] : [0, 1, 2, 3, 4, 5, 6]))
+  return computed(() => CALLS.map(([k, f, n, m, what]) => {
+    const line = opt.sample ? split(n, DAYW) : DAY.map(() => 0), bad = opt.sample ? split(m, DAYW) : DAY.map(() => 0)
+    if (opt.log.length) apiLog.value.forEach((r: any) => { const d = dayOf(r.at); if (d >= 0 && d <= 6) { line[d] += r.calls[k] || 0; bad[d] += r.calls[f] || 0 } })
+    else { line[6] += S.calls[k] || 0; bad[6] += S.calls[f] || 0 }
+    const t = days.value.reduce((a, d) => a + line[d], 0), e = days.value.reduce((a, d) => a + bad[d], 0)
+    return { k, f, what, line, bad, n: t, e, ok: t ? Math.round(((t - e) / t) * 1000) / 10 : 0 }
+  }))
+}
+
+// ---- 每个监控页：有后端时每 5 秒拉一次真实记录（别的窗口里顾客说的话也会进来） ----
+export function usePoll(more?: () => Promise<any>) {
+  let tm: any = 0
+  const go = async () => { try { await loadLive(); if (more) await more() } catch (e) {} }
+  onMounted(() => live.ready && live.ready.then((v: boolean) => { if (v) { go(); tm = setInterval(go, 5000) } }))
+  onUnmounted(() => clearInterval(tm))
+  return go
+}

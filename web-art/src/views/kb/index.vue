@@ -14,7 +14,7 @@
               <div class="op" @click.stop><ElSwitch :model-value="k.on" size="small" data-act="on" @change="(v: any) => toggle(k, v)" /><ElPopconfirm :title="`删掉《${k.t}》？删了顾客就问不到了`" confirm-button-text="删除" cancel-button-text="不删" width="240" @confirm="remove(k)"><template #reference><button class="del" data-act="del" title="删除"><ArtSvgIcon icon="ri:delete-bin-line" /></button></template></ElPopconfirm></div></div>
             <p class="a">{{ k.a }}</p>
             <div v-if="k.asks.length" class="as"><span v-for="a in k.asks.slice(0, 8)" :key="a">{{ a }}</span><em v-if="k.asks.length > 8">等 {{ k.asks.length }} 种问法</em></div>
-            <div v-if="k.steps && k.steps.length" class="ps"><div v-for="(s, i) in k.steps" :key="i" class="p" :title="s.t"><img v-if="s.img" :src="s.img" /><div v-else-if="s.s" class="mini"><Shot :s="s.s" :b="s.b" /></div><div v-else class="none">没配图</div><i>{{ i + 1 }}</i></div></div>
+            <div v-if="k.steps && k.steps.length" class="ps"><div v-for="(s, i) in k.steps" :key="i" class="p" :title="s.t + '（点开看大图）'" data-act="zoom" @click.stop="zoomAt(k.steps, i)"><img v-if="s.img" :src="s.img" /><div v-else-if="s.s" class="mini"><Shot :s="s.s" :b="s.b" /></div><div v-else class="none">没配图</div><i>{{ i + 1 }}</i></div></div>
           </div>
         </TransitionGroup>
         <div v-if="!shown.length" class="cd emp">没有对得上“{{ kw }}”的资料</div>
@@ -49,7 +49,7 @@
             <div v-for="(s, i) in f.steps" :key="i" class="st">
               <i>{{ i + 1 }}</i>
               <ElInput v-model="s.t" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="这一步怎么做" />
-              <label class="pk" :title="s.img || s.s ? '点一下换图' : '配一张截图'"><img v-if="s.img" :src="s.img" /><div v-else-if="s.s" class="mini"><Shot :s="s.s" :b="s.b" /></div><span v-else><ArtSvgIcon icon="ri:image-add-line" />配图</span><input type="file" accept="image/*" hidden @change="(e: any) => setPic(s, e)" /></label>
+              <div class="pw"><label class="pk" :title="s.img || s.s ? '点一下换图' : '配一张截图'"><img v-if="s.img" :src="s.img" /><div v-else-if="s.s" class="mini"><Shot :s="s.s" :b="s.b" /></div><span v-else><ArtSvgIcon icon="ri:image-add-line" />配图</span><input type="file" accept="image/*" hidden @change="(e: any) => setPic(s, e)" /></label><button v-if="s.img || s.s" class="zm" title="看大图" @click="zoomAt(f.steps, i)"><ArtSvgIcon icon="ri:zoom-in-line" /></button></div>
               <div class="sb"><button :disabled="!i" title="上移" @click="move(i)"><ArtSvgIcon icon="ri:arrow-up-line" /></button><button title="删掉这一步" @click="f.steps.splice(i, 1)"><ArtSvgIcon icon="ri:close-line" /></button></div>
             </div>
             <ElButton text type="primary" data-act="step" @click="f.steps.push({ t: '' })"><ArtSvgIcon icon="ri:add-line" class="mr-1" />加一步</ElButton>
@@ -60,6 +60,7 @@
       </ElForm>
       <template #footer><ElButton @click="open = false">取消</ElButton><ElButton type="primary" :loading="saving" data-act="save" @click="save()">保存，马上生效</ElButton></template>
     </ElDrawer>
+    <StepViewer v-model:at="view.at" :steps="view.steps" />
   </div>
 </template>
 <script setup lang="ts">
@@ -67,6 +68,9 @@
   import * as K from '@/demo/kb.js'
   import { ElMessage } from 'element-plus'
   import Shot from '@/views/stage/modules/Shot.vue'
+  import StepViewer from '@/views/stage/modules/StepViewer.vue'
+  const view = reactive<{ steps: any[]; at: number | null }>({ steps: [], at: null })
+  const zoomAt = (steps: any[], i: number) => { view.steps = steps; view.at = i }
   defineOptions({ name: 'Kb' })
   const QUICK = ['密码忘了怎么改', '朋友来家里不想给密码怎么办', '红灯一直亮着', '几天之内可以退货']
   const kw = ref(''), q = ref(''), q0 = ref(''), res = ref<any>(null), busy = ref(false)
@@ -75,7 +79,7 @@
   const f = ref<any>(blank())
 
   const route = useRoute()
-  live.ready && live.ready.then((v: boolean) => { v && K.list(); if (route.query.ask) { edit(null, String(route.query.ask)); probe(String(route.query.ask)) } })
+  live.ready && live.ready.then((v: boolean) => { v && K.list(); if (route.query.ask) { edit(null, String(route.query.ask)); probe(String(route.query.ask)) } else if (route.query.open) { const k = S.kb.find((x: any) => x.id === route.query.open); if (k) edit(k) } })
   const shown = computed(() => {
     const w = kw.value.trim()
     const l = w ? S.kb.filter((k: any) => (k.t + k.a + k.asks.join(' ')).includes(w)) : S.kb
@@ -150,4 +154,6 @@
   .fd-enter-active, .fd-leave-active { transition: 0.35s; } .fd-enter-from, .fd-leave-to { opacity: 0; transform: translateY(-10px); } .fd-move { transition: 0.35s; }
   @keyframes gl { 0%, 60% { border-color: #12a594; box-shadow: 0 0 0 4px rgb(18 165 148 / 18%); } }
   @media (width < 1200px) { .grid { grid-template-columns: 1fr; } .tr { position: static; } }
+  .ps .p { cursor: zoom-in; }
+  .pw { position: relative; .zm { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 24px; height: 24px; font-size: 14px; color: #fff; cursor: zoom-in; background: rgb(20 30 60 / 55%); border: 0; border-radius: 7px; } }
 </style>
