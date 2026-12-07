@@ -156,4 +156,6 @@ def finish(kind, oid, slot=""):
 
 
 def now():
-    return time.strftime("%H:%M")
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M")

@@ -30,6 +30,7 @@ class State(TypedDict, total=False):
     messages: Annotated[list, add_messages]
     steps: Annotated[list, operator.add]   # 走过的每一步，给画布和看板用
     cust: str
+    thread: str                            # 哪一段对话，交接卡靠它把人工的决定送回来
     pending: Optional[dict]                # 等顾客确认、或确认后要办的事
     handoff: Optional[dict]                # 要转给人的原因
     staff: Optional[dict]                  # 客服运营的决定
@@ -278,7 +279,7 @@ def human(s: State):
     if said:
         facts.append({"k": "顾客说的", "v": said[-1][:40], "src": "顾客"})
     did = sorted({x["n"] for x in s.get("steps", []) if x["n"] in ("系统把关", "办理")})
-    c = {"id": f"C{len(W['cases']) + 1}", "cust": cust, "intent": h.get("intent", "human"), "order": h.get("order", ""),
+    c = {"id": f"C{len(W['cases']) + 1}", "cust": cust, "thread": s.get("thread", ""), "intent": h.get("intent", "human"), "order": h.get("order", ""),
          "st": "待核对", "at": now(), "reason": h["reason"], "facts": facts, "did": did,
          "prom": "只说了转人工核实，没有承诺结果"}
     W["cases"].insert(0, c)

@@ -1,0 +1,186 @@
+"""后端接口：网页端通过它和 LangGraph 图打交道。
+
+启动：.venv/bin/uvicorn app:api --port 8000
+跑的时候一步一步往外推（SSE），网页上的画布能实时看到走到哪一步。
+"""
+import json
+import time
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.types import Command
+from pydantic import BaseModel
+from sse_starlette.sse import EventSourceResponse
+
+import brain
+import world
+from graph import NODES, build
+
+G = build()
+api = FastAPI(title="客服智能体平台")
+api.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+def cfg(thread):
+    return {"configurable": {"thread_id": thread}}
+
+
+def show(m):
+    """把图里的消息转成网页要显示的样子；工具结果和系统核对提示不给顾客看。"""
+    if isinstance(m, HumanMessage):
+        return None if m.content.startswith("【系统核对】") else {"id": m.id, "who": "me", "text": m.content}
+    if isinstance(m, AIMessage) and not m.tool_calls and (m.content or m.additional_kwargs.get("card")):
+        return {"id": m.id, "who": m.additional_kwargs.get("from", "ai"), "text": m.content, "card": m.additional_kwargs.get("card")}
+    return None
+
+
+def snapshot(thread):
+    st = G.get_state(cfg(thread))
+    v = st.values or {}
+    return {"thread": thread, "messages": [x for x in map(show, v.get("messages", [])) if x],
+            "steps": v.get("steps", []), "waiting": st.interrupts[0].value if st.interrupts else None, "next": list(st.next)}
+
+
+async def run(thread, inp):
+    """跑一轮，每走完一个节点推一条：节点名、这一步做了什么、新出的消息；最后推整段对话的现状。"""
+    async def gen():
+        t0 = time.time()
+        try:
+            async for upd in G.astream(inp, cfg(thread), stream_mode="updates"):
+                for node, out in upd.items():
+                    if node == "__interrupt__":
+                        yield {"event": "wait", "data": json.dumps(out[0].value, ensure_ascii=False)}
+                        continue
+                    out = out or {}
+                    # 客服写的回复要等回话核对过了才算数，所以过程里不推它，最后随现状一起给
+                    raw = out.get("messages", []) if node != "agent" and isinstance(out.get("messages"), list) else []
+                    msgs = [x for x in map(show, raw) if x]
+                    yield {"event": "step", "data": json.dumps({"node": node, "steps": out.get("steps", []), "messages": msgs}, ensure_ascii=False)}
+        except Exception as e:  # 模型接口出错等，告诉网页，不让它一直转圈
+            yield {"event": "error", "data": json.dumps({"error": f"{type(e).__name__}: {e}"[:300]}, ensure_ascii=False)}
+        snap = snapshot(thread)
+        snap["secs"] = round(time.time() - t0, 1)
+        yield {"event": "done", "data": json.dumps(snap, ensure_ascii=False)}
+    return EventSourceResponse(gen())
+
+
+# ---------------- 顾客 ----------------
+class Say(BaseModel):
+    thread: str
+    text: str
+    cust: str = "c1"
+
+
+class Tap(BaseModel):
+    thread: str
+    ok: bool = False
+    text: str = ""
+
+
+@api.post("/api/chat")
+async def chat(b: Say):
+    if G.get_state(cfg(b.thread)).interrupts:           # 确认卡还停着，顾客却打字：当作没点、改说别的
+        return await run(b.thread, Command(resume={"ok": False, "text": b.text}))
+    return await run(b.thread, {"messages": [HumanMessage(b.text)], "cust": b.cust, "thread": b.thread, "checked": 0})
+
+
+@api.post("/api/confirm")
+async def confirm(b: Tap):
+    if not G.get_state(cfg(b.thread)).interrupts:
+        raise HTTPException(409, "这张确认卡已经失效")
+    return await run(b.thread, Command(resume={"ok": b.ok, "text": b.text}))
+
+
+@api.get("/api/thread/{thread}")
+def thread_state(thread: str):
+    return snapshot(thread)
+
+
+# ---------------- 人工客服 ----------------
+class Decide(BaseModel):
+    decision: str
+    why: str = ""
+
+
+def case(cid):
+    c = next((x for x in world.W["cases"] if x["id"] == cid), None)
+    if not c:
+        raise HTTPException(404, "没有这张交接卡")
+    return c
+
+
+@api.get("/api/cases")
+def cases():
+    return world.W["cases"]
+
+
+@api.post("/api/cases/{cid}/relay")
+def relay(cid: str):
+    """顾客核对过“我这样转告，对吗”，交接卡正式交给人工。"""
+    c = case(cid)
+    if c["st"] == "待核对":
+        c["st"] = "等人工"
+    return c
+
+
+@api.post("/api/cases/{cid}/decide")
+async def decide(cid: str, b: Decide):
+    c = case(cid)
+    if not c.get("thread"):
+        raise HTTPException(409, "这张交接卡没有对应的对话")
+    return await run(c["thread"], {"staff": {"case": cid, "decision": b.decision, "why": b.why}, "checked": 0})
+
+
+# ---------------- 画布（调试面板） ----------------
+@api.get("/api/graph")
+def graph():
+    g = G.get_graph()
+    who = {i: (name, kind) for i, name, kind in NODES}
+    return {"nodes": [{"id": n, "name": who.get(n, (n, ""))[0], "kind": who.get(n, ("", "起止"))[1]} for n in g.nodes],
+            "edges": [{"from": e.source, "to": e.target} for e in g.edges]}
+
+
+@api.get("/api/history/{thread}")
+def history(thread: str):
+    """每走一步存一份检查点，画布据此回放、回到某一步。"""
+    out = []
+    for st in G.get_state_history(cfg(thread)):
+        v = st.values or {}
+        out.append({"checkpoint": st.config["configurable"]["checkpoint_id"], "next": list(st.next),
+                    "steps": len(v.get("steps", [])), "messages": len(v.get("messages", [])),
+                    "pending": v.get("pending"), "at": st.created_at})
+    return out
+
+
+# ---------------- 平台 ----------------
+@api.get("/api/info")
+def info():
+    return {"model": brain.model_name(), "shop": world.SHOP, "kb": len(world.W["kb"]), "cases": len(world.W["cases"])}
+
+
+@api.get("/api/kb")
+def kb():
+    return world.W["kb"]
+
+
+@api.get("/api/orders/{cust}")
+def orders(cust: str):
+    return {oid: o for oid, o in world.W["orders"].items() if o["c"] == cust}
+
+
+class Fault(BaseModel):
+    mode: int
+
+
+@api.post("/api/fault")
+def fault(b: Fault):
+    """演示用：0 正常；1 接口没回音但其实办成了；2 一直办不成。"""
+    world.W["fault"] = b.mode
+    return {"fault": b.mode}
+
+
+@api.post("/api/reset")
+def reset():
+    world.reset()
+    return {"ok": True}

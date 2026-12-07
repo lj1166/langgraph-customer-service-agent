@@ -67,7 +67,9 @@ web-art/   网页端：顾客窗口、人工客服工作台、看板、流程画
 ```bash
 cd server
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python run.py -v      # 跑 12 个场景，打印每一步走到哪
+.venv/bin/python run.py -v      # 场景自测，打印每一步走到哪
+.venv/bin/python eval.py        # 30 道题评测（要先配好模型）
+.venv/bin/uvicorn app:api --port 8000   # 启动后端接口
 ```
 
 不配置模型密钥时，“客服”节点由规则代替，整条流程照样能跑通。要接真模型，把 `.env.example` 复制成 `.env` 并填好（任何 OpenAI 兼容接口都可以）。
@@ -86,7 +88,8 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 
   从 40% 提到 90% 靠的主要是系统层而不是提示词：每轮先由系统把顾客订单和按原话查到的资料放到模型面前；语义检索（向量）＋说法重合度；“能不能退”由系统算；上门时间只能是顾客说过的；回复发出前核对数字、核对内容有没有出处。
 - [ ] 与 19 步细分版做对比实验
-- [ ] 后端接口，网页端从演示数据换成真后端
+- [x] 后端接口（`app.py`，每走一步实时推给网页；接口自测 15 项全过 `test_api.py`）
+- [ ] 网页端从演示数据换成真后端
 - [ ] 知识库支持增删改和图片
 - [ ] 一键启动
 
