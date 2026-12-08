@@ -41,6 +41,7 @@ class State(TypedDict, total=False):
     handoff: Optional[dict]                # 要转给人的原因
     staff: Optional[dict]                  # 客服运营的决定
     checked: int
+    pre: Optional[dict]                    # 这一轮按顾客原话预查的结果：每轮只查一次，客服再进来、回话核对都直接用
 
 
 def step(node, d, kind=""):
@@ -112,16 +113,22 @@ def agent(s: State):
         vids = len(media) - len(imgs)
         d = "；".join(x or "没看" for x in seen) + ("；" if seen and vids else "") + (f"{vids} 段视频只给人工看" if vids else "")
         pre.append(step("客服", "看图：" + d, "模型" if any(seen) else "系统"))
-    ctx, d = context(s)
+    m0 = lastsaid(s)
+    key = (m0.id + "|" + brain.words(m0)) if m0 else ""   # 带上原话：画布上改了这句重跑要重新查
+    got = s.get("pre")
+    if not got or got["for"] != key:
+        ctx, d = context(s)
+        got = {"for": key, "ctx": ctx, "d": d}
+    ctx = got["ctx"]
     if fresh:
-        pre.insert(0, step("客服", d, "系统"))
+        pre.insert(0, step("客服", got["d"], "系统"))
     if fresh and media and not brain.words(last):         # 只发了图、又认不出：系统直接请顾客说明，不让模型猜
-        return {"messages": out + [AIMessage(CANT)], "steps": pre + [step("客服", "认不出这类图，请顾客用文字说明或转人工", "系统")]}
+        return {"messages": out + [AIMessage(CANT)], "pre": got, "steps": pre + [step("客服", "认不出这类图，请顾客用文字说明或转人工", "系统")]}
     msg = brain.think(s["messages"], ctx)
     if msg.tool_calls:
         u = "、".join(f"{c['name']}({', '.join(str(v) for v in c['args'].values())})" for c in msg.tool_calls)
-        return {"messages": out + [msg], "steps": pre + [step("客服", "要用：" + u, "模型")]}
-    return {"messages": out + [msg], "steps": pre + [step("客服", "写好回复", "模型")]}
+        return {"messages": out + [msg], "pre": got, "steps": pre + [step("客服", "要用：" + u, "模型")]}
+    return {"messages": out + [msg], "pre": got, "steps": pre + [step("客服", "写好回复", "模型")]}
 
 
 def after_agent(s: State):
@@ -238,7 +245,7 @@ def check(s: State):
         runlog.add("check", reply=reply.content, claim=CLAIM.search(reply.content).group(0), verdict="改成请顾客确认")
         return {"messages": [AIMessage(f"{NAME.get(p['kind'], '这件事')}还没提交：请核对下面的信息，确认后我马上办。", id=reply.id)],
                 "steps": [step("回话核对", f"还没办却说“{CLAIM.search(reply.content).group(0)}”，改成请顾客确认", "拦下")]}
-    ctx, _ = context(s, why="回话核对取出处")
+    ctx = s["pre"]["ctx"]                 # 用这一轮客服进来时预查的那份，不再重查
     # 这一轮从顾客说的那句算起；核对退回时塞进去的“【系统核对】”提示不算顾客的新一句，否则重写后会漏掉这一轮查到的资料
     turn = msgs[max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")):]
     ref = ctx + " " + " ".join(str(m.content) for m in msgs[:-1] if isinstance(m, (ToolMessage, HumanMessage)) or m.additional_kwargs.get("card")) + " 7 天"
