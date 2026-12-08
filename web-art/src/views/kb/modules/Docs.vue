@@ -37,6 +37,8 @@
           <div><h3>{{ sel.name }}</h3><p>{{ sel.at }} 上传 · {{ (sel.bytes / 1024).toFixed(1) }} KB · {{ sel.chars }} 字 · 切成 {{ sel.chunks.length }} 段 · <span class="vq"><ArtSvgIcon icon="ri:database-2-line" />{{ inVec(sel) }}/{{ sel.chunks.length }} 段已存进向量库</span></p></div>
           <ElPopconfirm :title="`删掉《${sel.name}》？已经收进知识库的知识不受影响`" confirm-button-text="删除" cancel-button-text="不删" width="260" @confirm="del"><template #reference><ElButton text type="danger"><ArtSvgIcon icon="ri:delete-bin-line" class="mr-1" />删除资料</ElButton></template></ElPopconfirm>
         </div>
+        <ElTabs v-model="tab" class="dt"><ElTabPane label="段落" name="ck" /><ElTabPane label="原文预览" name="pv" /><ElTabPane label="监控" name="mo" /></ElTabs>
+        <template v-if="tab === 'ck'">
         <div class="ctl">
           <div class="g"><span>切法</span><ElSegmented v-model="by" :options="[{ label: '按标题', value: 'title' }, { label: '按段落', value: 'para' }]" /></div>
           <div class="g sl"><span>每段最多</span><ElSlider v-model="size" :min="100" :max="800" :step="50" :show-tooltip="false" /><b>{{ size }} 字</b></div>
@@ -47,9 +49,12 @@
           <ElPopconfirm v-if="sel.chunks.length > done(sel)" :title="`AI 会照原文把 ${sel.chunks.length - done(sel)} 段拟成知识，直接收进知识库（收完可以再改）`" confirm-button-text="收录" cancel-button-text="先不" width="300" @confirm="all"><template #reference><ElButton type="primary" :loading="bulk > 0" data-act="all"><ArtSvgIcon icon="ri:sparkling-2-line" class="mr-1" />{{ bulk ? `正在拟第 ${bulk} 段……` : '待收录的全部拟成知识' }}</ElButton></template></ElPopconfirm>
         </div>
         <p class="hn"><ArtSvgIcon icon="ri:information-line" />待收录的段落客服还用不上；顾客问到时会收成需求卡，AI 只从这些段落里找依据拟稿，找不到就不编。</p>
+        </template>
       </div>
 
-      <TransitionGroup name="fd" tag="div" class="ck">
+      <DocPreview v-if="tab === 'pv'" :id="sel.id" />
+      <DocMonitor v-else-if="tab === 'mo'" :id="sel.id" />
+      <TransitionGroup v-else name="fd" tag="div" class="ck">
         <div v-for="c in sel.chunks" :key="sel.id + c.i + c.t" :id="'ck-' + sel.id + '-' + c.i" class="cd cu" :class="{ ok: c.kid, fl: flash === sel.id + ':' + c.i }" :data-chunk="c.i">
           <div class="ch"><span class="no">{{ c.i + 1 }}</span><div class="nm"><b>{{ c.t }}</b><small>{{ c.cite }} · {{ c.x.length }} 字</small></div>
             </div>
@@ -68,8 +73,11 @@
   import * as K from '@/demo/kb.js'
   import { ElMessage } from 'element-plus'
   import { st, loadDocs, loadVec, openEdit } from './store'
+  import DocPreview from './DocPreview.vue'
+  import DocMonitor from './DocMonitor.vue'
   const selId = ref(''), drag = ref(false), upping = ref(false), splitting = ref(false), drafting = ref(-1), bulk = ref(0)
   const by = ref('title'), size = ref(300), openI = reactive(new Set<number>())
+  const tab = ref('ck')
   const sq = ref(''), hits = ref<any[] | null>(null), searching = ref(false), flash = ref('')
   const inVec = (d: any) => d.chunks.filter((c: any) => c.vec).length
   async function search() {
@@ -78,7 +86,7 @@
     try { hits.value = await L.docSearch(sq.value.trim(), 6) } catch (e: any) { ElMessage.error(K.why(e)) } finally { searching.value = false }
   }
   function jump(h: any) {
-    selId.value = h.did; flash.value = h.did + ':' + h.i
+    tab.value = 'ck'; selId.value = h.did; flash.value = h.did + ':' + h.i
     nextTick(() => { openI.add(h.i); document.getElementById(`ck-${h.did}-${h.i}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) })
     setTimeout(() => (flash.value = ''), 2600)
   }

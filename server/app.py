@@ -683,7 +683,11 @@ def doc_search(q: str, n: int = 8):
     if not vec.on():
         raise HTTPException(503, vec.info()["err"] or "向量库不能用")
     have = library.kb_by_cite()
-    return [{**h, "kid": (have.get(h["cite"]) or {}).get("id")} for h in vec.search_chunks(q, max(1, min(20, n)))]
+    out = [{**h, "kid": (have.get(h["cite"]) or {}).get("id")} for h in vec.search_chunks(q, max(1, min(20, n)))]
+    for h in out[:3]:                     # 前三条记成“被搜到”，资料监控页看
+        library.hit(h["did"], h["i"], "search", q)
+    library.save()
+    return out
 
 
 @api.post("/api/docs")
@@ -728,10 +732,52 @@ def doc_split(did: str, b: Split):
 @api.delete("/api/docs/{did}")
 def doc_del(did: str):
     _doc(did)
-    library.D["docs"] = [x for x in library.D["docs"] if x["id"] != did]
-    library.save()
+    library.remove(did)
     _resync()
     return {"ok": True}
+
+
+@api.get("/api/docs/{did}/file")
+def doc_file(did: str):
+    """上传的原文件（预览 PDF 用，浏览器里直接打开，不下载）。"""
+    from fastapi.responses import FileResponse
+    f = library.file_of(_doc(did))
+    if not f:
+        raise HTTPException(404, "这份资料没有留原文件")
+    mt = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8"}.get(os.path.splitext(f)[1], "application/octet-stream")
+    return FileResponse(f, media_type=mt, headers={"Content-Disposition": "inline"})
+
+
+@api.get("/api/docs/{did}/preview")
+def doc_preview(did: str):
+    return library.preview(_doc(did))
+
+
+@api.get("/api/docs/{did}/monitor")
+def doc_monitor(did: str):
+    """一份资料的监控：向量库里存了几个点、每段的向量情况；被搜到几次、哪几段、最近搜的原话；收成的知识被客服用了几次、答好多少。"""
+    d = _doc(did)
+    v = _view(d)
+    h = library.D["hits"].get(did) or {"search": 0, "basis": 0, "ck": {}, "days": {}, "qs": [], "last": ""}
+    days = [(datetime.now(world.BJ) - timedelta(days=6 - i)).strftime("%Y-%m-%d") for i in range(7)]
+    st = kb_stats()
+    vq = {"ok": False, "points": 0, "terms": {}, "dim": None, "err": ""}
+    if vec.on():
+        try:
+            vq.update(vec.doc_points(did, [c["i"] for c in d["chunks"]]), ok=True)
+        except Exception as e:
+            vq["err"] = f"{type(e).__name__}"
+    else:
+        vq["err"] = vec.info()["err"] or "向量库不能用"
+    rows = []
+    for c in v["chunks"]:
+        s = st.get(c["kid"]) or {}
+        rows.append({"i": c["i"], "t": c["t"], "cite": c["cite"], "len": len(c["x"]), "vec": c["vec"], "terms": vq["terms"].get(str(c["i"])),
+                     "hits": h["ck"].get(str(c["i"]), 0), "kid": c["kid"], "use": s.get("use", 0), "good": s.get("good", 0), "un": s.get("un", 0)})
+    return {"id": did, "name": d["name"], "chunks": len(rows), "stored": sum(r["vec"] for r in rows), "vq": vq,
+            "hits": {"search": h["search"], "basis": h["basis"], "last": h["last"], "qs": h["qs"], "days": [h["days"].get(x, 0) for x in days], "dates": [x[5:] for x in days]},
+            "kb": {"n": sum(bool(r["kid"]) for r in rows), "use": sum(r["use"] for r in rows), "good": sum(r["good"] for r in rows), "un": sum(r["un"] for r in rows)},
+            "rows": rows}
 
 
 class Piece(BaseModel):

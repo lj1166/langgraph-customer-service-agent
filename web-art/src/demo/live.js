@@ -240,6 +240,8 @@ export const docDraft = (id, i) => j(`/docs/${id}/draft`, { i })
 // 向量数据库（Qdrant）：状态、手动同步、在资料里按意思搜
 export const vecInfo = () => j('/vec')
 export const vecSync = () => j('/vec/sync', {})
+export const docPreview = (id) => j(`/docs/${id}/preview`)
+export const docMonitor = (id) => j(`/docs/${id}/monitor`)
 export const docSearch = (q, n = 8) => j('/docs/search?q=' + encodeURIComponent(q) + '&n=' + n)
 export async function docDel(id) { const r = await fetch(API + '/docs/' + id, { method: 'DELETE' }); if (!r.ok) throw new Error(await r.text()) }
 

@@ -214,11 +214,14 @@ def _basis(words):
     if vec.on():
         try:
             left = {r["src"]: r for r in raw}
-            best, score = None, 0
+            best, score, top = None, 0, None
             for w in words:
                 for h in vec.search_chunks(w, limit=12):
                     if h["cite"] in left and h["vec"] > score:     # 门槛按意思相近度标定过（0.5），这里仍看它
-                        best, score = left[h["cite"]], h["vec"]
+                        best, score, top = left[h["cite"]], h["vec"], h
+            if best is not None:
+                library.hit(top["did"], top["i"], "basis", "；".join(words))   # 资料监控页：这段给需求卡当了依据
+                library.save()
             return best, score
         except Exception:
             pass

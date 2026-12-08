@@ -225,6 +225,20 @@ def search_chunks(q, limit=8):
     return sorted(rows, key=lambda r: -r["score"])[:limit]
 
 
+def doc_points(did, idx):
+    """一份资料在向量库里的样子：按资料编号过滤数出几个点，每段的稀疏向量有几个词。"""
+    from qdrant_client import models as M
+    c = _client()
+    if not c.collection_exists(CH):
+        return {"points": 0, "terms": {}, "dim": None}
+    flt = M.Filter(must=[M.FieldCondition(key="did", match=M.MatchValue(value=did))])
+    n = c.count(CH, count_filter=flt, exact=True).count
+    pts = c.retrieve(CH, ids=[_pid(f"{did}:{i}") for i in idx], with_payload=["i"], with_vectors=["bm25"])
+    terms = {str(p.payload["i"]): len(p.vector["bm25"].indices) for p in pts if p.vector and "bm25" in p.vector}
+    v = c.get_collection(CH).config.params.vectors
+    return {"points": n, "terms": terms, "dim": (v.get("dense") if isinstance(v, dict) else v).size}
+
+
 def fuse(rows, keys, k=60):
     """RRF 倒数排名融合：每一路按分数排名次，名次越靠前加得越多（1/(60+名次)）；没召回到的那一路不加。"""
     for r in rows:

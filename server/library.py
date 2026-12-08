@@ -154,7 +154,16 @@ def chunk(doc):
 
 
 # ---------------- 存取 ----------------
-D = {"docs": [], "n": 0}
+D = {"docs": [], "n": 0, "hits": {}}
+# 上传的原文件留一份，资料页预览用；和 docs.json 放在同一个目录下
+FILES = os.path.join(os.path.dirname(FILE), "docfiles") if FILE else ""
+
+
+def file_of(doc):
+    if not FILES:
+        return ""
+    p = os.path.join(FILES, doc["id"] + os.path.splitext(doc["name"])[1].lower())
+    return p if os.path.exists(p) else ""
 
 
 def save():
@@ -173,8 +182,66 @@ def add(name, data=None, text=None):
         doc = chunk({"id": f"d{D['n']}", "name": name, "at": now(), "bytes": len(data) if data else len(text.encode()),
                      "text": text, "by": "title", "size": 300})
         D["docs"].insert(0, doc)
+        if data and FILES:
+            os.makedirs(FILES, exist_ok=True)
+            open(os.path.join(FILES, doc["id"] + os.path.splitext(name)[1].lower()), "wb").write(data)
     save()
     return doc
+
+
+def remove(did):
+    doc = get(did)
+    if doc and file_of(doc):
+        os.remove(file_of(doc))
+    D["docs"] = [x for x in D["docs"] if x["id"] != did]
+    D["hits"].pop(did, None)
+    save()
+
+
+def hit(did, i, how, q):
+    """记一次：这份资料的第 i 段被搜到了。how：search 按意思搜资料 / basis 需求卡找依据。资料监控页看。"""
+    day = now()[:10]
+    with _lock:
+        h = D["hits"].setdefault(did, {"search": 0, "basis": 0, "ck": {}, "days": {}, "qs": [], "last": ""})
+        h[how] += 1
+        h["ck"][str(i)] = h["ck"].get(str(i), 0) + 1
+        h["days"][day] = h["days"].get(day, 0) + 1
+        h["last"] = now()
+        if q not in h["qs"]:
+            h["qs"].insert(0, q)
+            del h["qs"][10:]
+
+
+def preview(doc):
+    """原文预览：PDF 给原文件地址，浏览器自己显示；Word 转成网页（标题、段落、表格）；Markdown、TXT 给文字。"""
+    import html
+    ext = os.path.splitext(doc["name"])[1].lower()
+    f = file_of(doc)
+    if ext == ".pdf" and f:
+        return {"kind": "pdf", "url": f"/api/docs/{doc['id']}/file"}
+    if ext == ".docx" and f:
+        import docx
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+        d = docx.Document(f)
+        out = []
+        body = d.element.body
+        for el in body.iterchildren():
+            tag = el.tag.split("}")[-1]
+            if tag == "p":
+                p = Paragraph(el, d)
+                t = html.escape(p.text.strip())
+                if not t:
+                    continue
+                st = (p.style.name or "") if p.style is not None else ""
+                m = re.search(r"(\d)", st)
+                out.append(f"<h{min(4, int(m.group(1)) if m else 1) + 1}>{t}</h{min(4, int(m.group(1)) if m else 1) + 1}>" if re.match(r"Heading|标题|Title", st) else f"<p>{t}</p>")
+            elif tag == "tbl":
+                tb = Table(el, d)
+                rows = "".join("<tr>" + "".join(f"<td>{html.escape(c.text.strip())}</td>" for c in r.cells) + "</tr>" for r in tb.rows)
+                out.append(f"<table>{rows}</table>")
+        return {"kind": "html", "html": "\n".join(out)}
+    return {"kind": "md" if ext in (".md", ".markdown") else "txt", "text": doc["text"] if not f or ext not in (".md", ".txt", ".markdown") else read(doc["name"], open(f, "rb").read())}
 
 
 if FILE and os.path.exists(FILE):
