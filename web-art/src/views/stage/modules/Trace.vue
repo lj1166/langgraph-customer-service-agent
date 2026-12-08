@@ -8,7 +8,7 @@
     <div ref="box" class="ls">
       <TransitionGroup name="nd">
         <div v-for="(p, i) in run ? run.path : []" :key="run.id + i" class="nd" :class="[kind(p), { last: i == run.path.length - 1 && !run.res }]">
-          <div class="ic"><ArtSvgIcon :icon="p.n == '客服' && p.k == '系统' ? 'ri:user-heart-line' : META[p.n]?.[0] || 'ri:circle-line'" /></div>
+          <div class="ic"><i v-if="no(i)" class="no" :title="`第 ${no(i)} 步（和流程画布上的编号一致）`">{{ no(i) }}</i><ArtSvgIcon :icon="p.n == '客服' && p.k == '系统' ? 'ri:user-heart-line' : META[p.n]?.[0] || 'ri:circle-line'" /></div>
           <div class="tx"><b>{{ p.n }}</b><small>{{ p.d }}</small></div>
         </div>
       </TransitionGroup>
@@ -29,6 +29,9 @@
   }
   const kind = (p: any) => (p.k === '模型' || p.k === '人' ? p.k : p.k === '拦下' ? '代码 拦' : p.k === '系统' ? '代码' : META[p.n]?.[1] || '代码')
   const run = computed(() => (S.runs[0] && S.runs[0].live ? S.runs[0] : null))
+  // 第几步：同一个节点连着记的几条算一步，只在这一步的第一条上标号
+  const nos = computed(() => { let k = 0; return (run.value?.path || []).map((p: any, i: number, a: any[]) => (i && a[i - 1].n === p.n ? 0 : ++k)) })
+  const no = (i: number) => nos.value[i]
   const resCls = computed(() => (/已回答|已办好|已决定/.test(run.value.res) ? 'ok' : /没资料|拦下|出错/.test(run.value.res) ? 'no' : 'wait'))
   const box = ref<HTMLElement>()
   watch(() => run.value && run.value.path.length, () => nextTick(() => box.value?.scrollTo({ top: 9999, behavior: 'smooth' })))
@@ -41,7 +44,8 @@
   .q { display: -webkit-box; max-width: 100%; padding: 5px 11px; margin-top: 8px; overflow: hidden; -webkit-line-clamp: 2; font-size: 12px; line-height: 1.5; color: var(--art-gray-700); text-align: center; background: var(--art-gray-200); border-radius: 11px; -webkit-box-orient: vertical; }
   .ls { flex: 1; width: 100%; min-height: 0; padding: 16px 2px 4px; overflow: hidden auto; scrollbar-width: none; &::-webkit-scrollbar { display: none; } }
   .nd { --k: var(--c); position: relative; display: flex; gap: 10px; padding-bottom: 14px; &.模型 { --k: var(--m); } &.人 { --k: var(--h); } &.拦 .ic { color: #fff; background: #d9622b; } &::before { position: absolute; top: 32px; bottom: -2px; left: 15px; width: 2px; content: ''; background: color-mix(in srgb, var(--k) 32%, transparent); } &:last-of-type::before { display: none; }
-    .ic { z-index: 1; display: grid; flex-shrink: 0; place-items: center; width: 32px; height: 32px; font-size: 16px; color: var(--k); background: color-mix(in srgb, var(--k) 13%, var(--default-box-color)); border-radius: 11px; } .tx { min-width: 0; padding-top: 1px; b { display: block; font-size: 13px; color: var(--art-gray-900); } small { display: block; font-size: 11.5px; line-height: 1.45; color: var(--art-gray-600); overflow-wrap: anywhere; } }
+    .ic { position: relative; z-index: 1; display: grid; flex-shrink: 0; place-items: center; width: 32px; height: 32px; font-size: 16px; color: var(--k); background: color-mix(in srgb, var(--k) 13%, var(--default-box-color)); border-radius: 11px; } .tx { min-width: 0; padding-top: 1px; b { display: block; font-size: 13px; color: var(--art-gray-900); } small { display: block; font-size: 11.5px; line-height: 1.45; color: var(--art-gray-600); overflow-wrap: anywhere; } }
+    .no { position: absolute; top: -6px; left: -6px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; font-size: 10px; font-style: normal; font-weight: 700; line-height: 1; color: #fff; background: var(--k); border: 1.5px solid var(--default-box-color); border-radius: 8px; }
     &.last .ic { color: #fff; background: var(--k); box-shadow: 0 0 0 5px color-mix(in srgb, var(--k) 20%, transparent); animation: br 1s infinite; } }
   .res { width: max-content; max-width: 100%; padding: 5px 14px; margin: 2px auto 0; font-size: 12.5px; font-weight: 600; border-radius: 14px; animation: in 0.4s; &.ok { color: #0b6f63; background: #dcf5f0; } &.no { color: #9a3412; background: #ffe9dc; } &.wait { color: #2f55c9; background: #e6eeff; } }
   .idle p { padding: 20px 10px; margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--art-gray-600); text-align: center; }

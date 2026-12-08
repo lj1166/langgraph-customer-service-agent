@@ -4,7 +4,7 @@
     <path class="bd" :d="p.d" :style="{ strokeWidth: data.w || undefined }" :marker-end="`url(#ar-${data.st || 'n'})`" />
     <template v-if="data.st === 'hot'"><circle v-for="i in 3" :key="i" r="4.5" class="dot"><animateMotion dur="0.9s" :begin="`${i * 0.3 - 0.9}s`" :path="p.d" repeatCount="indefinite" /></circle></template>
   </g>
-  <EdgeLabelRenderer v-if="data.t"><div class="el" :class="[data.st, { dim: data.dim }]" :style="{ transform: `translate(-50%,-50%) translate(${p.x}px,${p.y}px)` }">{{ data.t }}</div></EdgeLabelRenderer>
+  <EdgeLabelRenderer v-if="data.t || (data.no && data.no.length)"><div class="el" :class="[data.st, { dim: data.dim }]" :style="{ transform: `translate(-50%,-50%) translate(${p.x}px,${p.y}px)` }" :title="data.no && data.no.length ? `第 ${data.no.join('、')} 步走这条线` : ''"><i v-for="k in data.no || []" :key="k" :class="{ on: k === data.cur }">{{ k }}</i>{{ data.t }}</div></EdgeLabelRenderer>
 </template>
 <script setup lang="ts">
   import { EdgeLabelRenderer, getBezierPath, getSmoothStepPath } from '@vue-flow/core'
@@ -30,5 +30,7 @@
   .bd { fill: none; stroke: var(--ge, #c3cbdc); stroke-width: 1.6; transition: stroke 0.3s, stroke-width 0.3s, opacity 0.3s; }
   .done .bd { stroke: #6f8ff5; stroke-width: 2.6; } .hot .bd { stroke: #4f7bf7; stroke-width: 3.2; }
   .dim .bd { opacity: 0.5; } .dot { fill: #4f7bf7; filter: drop-shadow(0 0 5px #4f7bf7); }
-  .el { position: absolute; z-index: 6; padding: 1px 8px; font-size: 12px; color: var(--art-gray-700); white-space: nowrap; pointer-events: none; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 9px; transition: 0.3s; &.done, &.hot { font-weight: 600; color: #fff; background: #4f7bf7; border-color: #4f7bf7; } &.dim { opacity: 0.6; } }
+  .el { position: absolute; z-index: 6; padding: 1px 8px; font-size: 12px; color: var(--art-gray-700); white-space: nowrap; pointer-events: none; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 9px; transition: 0.3s; &.done, &.hot { font-weight: 600; color: #fff; background: #4f7bf7; border-color: #4f7bf7; } &.dim { opacity: 0.6; }
+    display: flex; gap: 3px; align-items: center;
+    i { display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; margin-left: -4px; font-size: 11px; font-style: normal; font-weight: 700; color: #4f7bf7; background: #fff; border-radius: 9px; &.on { color: #fff; background: #e0702f; } } }
 </style>

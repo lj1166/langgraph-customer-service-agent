@@ -71,12 +71,20 @@
   // 这一次亮哪些点和线
   const lit = computed(() => {
     const ns: any = {}, r = run.value
-    let es: string[] = [], hot = '', hotEdge = '', stop = '', wait = '', seq: string[] = []
+    let es: string[] = [], hot = '', hotEdge = '', stop = '', wait = '', seq: string[] = [], cur = 0
+    // 第几步：节点记下自己是第几步走到的，连线记下是第几步走过去的（编号和底部步骤条、左边过程栏一致）
+    const nq: Record<string, number[]> = {}, eq: Record<string, number[]> = {}
+    const mark = (list: [string, number][]) => {
+      let prev = 'START'
+      list.forEach(([id, k]) => { if (id !== prev) (eq[prev + '>' + id] ||= []).push(k); (nq[id] ||= []).push(k); prev = id })
+    }
     if (mode.value === '调试' && r) {
       const its = L.at >= 0 ? r.items.slice(0, L.at + 1) : r.items
       const p = pathOf(its.map((x: any) => x.node), r.st === 'done' && L.at < 0)
       seq = p.seq; es = p.edges
       its.forEach((x: any) => x.node !== 'edit' && (ns[x.node] = (ns[x.node] || 0) + 1))
+      mark(its.map((x: any, i: number) => [x.node, i + 1] as [string, number]).filter((x: any) => x[0] !== 'edit'))
+      cur = L.at >= 0 ? L.at + 1 : r.st === 'run' ? its.length : 0
       if (L.at >= 0) hot = its[its.length - 1]?.node
       else if (r.st === 'run') hot = r.hot
       else if (r.st === 'pause') { stop = r.next[0]; hotEdge = (seq[seq.length - 1] || 'START') + '>' + stop }
@@ -84,9 +92,11 @@
     } else if (mode.value === '跟着双窗' && lr.value) {
       const ids = liveIds(lr.value), p = pathOf(ids, !!lr.value.res)
       seq = p.seq; es = p.edges; ids.forEach((k) => (ns[k] = (ns[k] || 0) + 1))
+      mark(seq.map((id, i) => [id, i + 1] as [string, number]))
+      cur = lr.value.res ? 0 : seq.length
       if (!lr.value.res) { hot = seq[seq.length - 1]; hotEdge = es[es.length - 1] }
     }
-    return { ns, es, hot, hotEdge, stop, wait, seq }
+    return { ns, es, hot, hotEdge, stop, wait, seq, nq, eq, cur }
   })
   const toggle = (id: string) => { const i = L.bps.indexOf(id as never); i < 0 ? L.bps.push(id as never) : L.bps.splice(i, 1) }
   const subOf = (n: any) => {
@@ -105,14 +115,14 @@
       ...LANES.map(([t, x, y, w, hh]: any) => ({ id: 'L' + t, type: 'lane', position: { x, y }, zIndex: -10, data: { t, w, h: hh } })),
       ...DOTS.map((d) => ({ id: d.id, type: 'dot', position: { x: d.x, y: d.y }, data: { t: d.t, on: l.es.some((e) => e.startsWith(d.id + '>') || e.endsWith('>' + d.id)) } })),
       ...NODES.map((n: any) => ({ id: n.id, type: 'g', position: { x: n.x, y: n.y }, data: { n, sub: subOf(n), sel: sel.value === n.id, bp: L.bps.includes(n.id as never), canBp: mode.value === '调试', toggle,
-        num: h ? heat.value.n[n.id] || 0 : l.ns[n.id] > 1 ? '×' + l.ns[n.id] : 0, dim: h ? !heat.value.n[n.id] : any && !l.ns[n.id] && l.hot !== n.id && l.stop !== n.id && l.wait !== n.id,
+        num: h ? heat.value.n[n.id] || 0 : 0, seq: h ? [] : l.nq[n.id] || [], cur: l.cur, dim: h ? !heat.value.n[n.id] : any && !l.ns[n.id] && l.hot !== n.id && l.stop !== n.id && l.wait !== n.id,
         st: l.wait === n.id ? 'wait' : l.stop === n.id ? 'stopat' : l.hot === n.id ? 'hot' : l.ns[n.id] ? 'done' : '' } }))
     ]
   })
   const edges = computed<any>(() => EDGES.map((e: any) => {
     const h = mode.value === '走过的量', w = heat.value.e[e.id] || 0, l = lit.value
     const st = h ? (w ? 'done' : '') : l.hotEdge === e.id ? 'hot' : l.es.includes(e.id) ? 'done' : ''
-    return { id: e.id, source: e.a, target: e.b, sourceHandle: 's' + e.sh, targetHandle: 't' + e.th, type: 'g', zIndex: st ? 5 : 0, data: { t: e.t, st, style: e.style, w: h && w ? Math.min(9, 1.5 + w * 0.6) : 0, dim: !st && (h || l.es.length > 0) } }
+    return { id: e.id, source: e.a, target: e.b, sourceHandle: 's' + e.sh, targetHandle: 't' + e.th, type: 'g', zIndex: st ? 5 : 0, data: { t: e.t, st, style: e.style, no: h ? [] : l.eq[e.id] || [], cur: l.cur, w: h && w ? Math.min(9, 1.5 + w * 0.6) : 0, dim: !st && (h || l.es.length > 0) } }
   }))
   // 面板会盖住右边，点到右边的节点就把图往左挪
   const show = (id: string) => { sel.value = id; const n = NODES.find((x) => x.id === id); if (!n) return; const v = getViewport(), right = n.x * v.zoom + v.x + 170 * v.zoom, lim = cvs.value!.clientWidth - 380; if (right > lim) setViewport({ ...v, x: v.x - (right - lim) }, { duration: 300 }) }

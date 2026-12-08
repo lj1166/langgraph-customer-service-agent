@@ -7,6 +7,7 @@
     <span class="tx"><b>{{ data.n.name }}</b><small>{{ data.sub }}</small></span>
     <i v-if="data.n.lock" class="lk" title="底线，关不掉"><ArtSvgIcon icon="ri:lock-2-fill" /></i>
     <em v-if="data.num" :key="data.num">{{ data.num }}</em>
+    <span v-if="data.seq && data.seq.length" class="sq" :title="`第 ${data.seq.join('、')} 步走到这里`"><i v-for="k in data.seq.slice(-4)" :key="k" :class="{ on: k === data.cur }">{{ k }}</i><i v-if="data.seq.length > 4" class="more">+{{ data.seq.length - 4 }}</i></span>
   </div>
 </template>
 <script setup lang="ts">
@@ -21,6 +22,7 @@
     .tx { flex: 1; min-width: 0; b { display: block; font-size: 15px; line-height: 1.35; color: var(--art-gray-900); white-space: nowrap; } small { display: block; overflow: hidden; font-size: 12.5px; line-height: 1.4; color: var(--art-gray-600); text-overflow: ellipsis; white-space: nowrap; } }
     .lk { position: absolute; top: -8px; right: 12px; display: grid; place-items: center; width: 18px; height: 18px; font-size: 11px; color: #fff; background: #5b6785; border-radius: 50%; }
     em { position: absolute; right: -9px; bottom: -8px; display: grid; place-items: center; min-width: 21px; height: 21px; padding: 0 6px; font-size: 11.5px; font-style: normal; font-weight: 700; color: #fff; background: var(--k); border: 2px solid var(--default-box-color); border-radius: 11px; animation: pop 0.35s; }
+    .sq { position: absolute; top: -11px; left: 10px; display: flex; gap: 3px; i { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; font-size: 11.5px; font-style: normal; font-weight: 700; color: #fff; background: var(--k); border: 2px solid var(--default-box-color); border-radius: 10px; animation: pop 0.35s; &.on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--k) 35%, transparent); transform: scale(1.12); } &.more { color: var(--art-gray-700); background: var(--art-gray-200); } } }
     .bp { position: absolute; top: 50%; left: -8px; z-index: 5; width: 15px; height: 15px; padding: 0; margin-top: -7.5px; cursor: pointer; background: #fff; border: 2px solid #e5484d; border-radius: 50%; opacity: 0; transition: 0.15s; &.on { background: #e5484d; opacity: 1; box-shadow: 0 0 0 4px rgb(229 72 77 / 22%); } }
     &:hover { transform: translateY(-2px); .bp { opacity: 1; } }
     &.done { border-color: color-mix(in srgb, var(--k) 70%, transparent); }
