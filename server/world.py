@@ -43,9 +43,10 @@ def seed():
              "a": "AX3000 路由器 299 元，适合 80 平以内、20 台设备，自己插上就能用；全屋 Wi-Fi 套装 1299 元，适合 120 平以内、60 台设备，含一次上门布点。超过 120 平资料里没有对应产品。", "src": "商品页参数", "on": True},
             {"id": "k7", "t": "恢复出厂设置（旧款）", "asks": ["恢复出厂"], "a": "旧款长按 RESET 键 8 秒。", "src": "旧款手册", "on": False},
         ],
-        # 画布上能调的配置。min：说法重合度门槛；vmin：语义相似度门槛（30 题标定）；retry：没办成最多再试几次；
+        # 画布上能调的配置。min：说法重合度门槛；rmin：重排分门槛；vmin：没有重排模型时的意思相近度门槛（30 题标定）；
+        # cand：三路召回融合后取前几条去重排；retry：没办成最多再试几次；
         # ground：回复内容在资料里找得到的比例低于它就算“像是编的”；prompt/model/temp 为空表示用默认
-        "cfg": {"topk": 3, "min": 0.5, "vmin": 0.52, "retry": 2, "ground": 0.5, "prompt": "", "model": "", "temp": None},
+        "cfg": {"topk": 3, "min": 0.5, "rmin": 0.15, "cand": 5, "vmin": 0.52, "retry": 2, "ground": 0.5, "prompt": "", "model": "", "temp": None},
         "done": {},      # 已办成的事：kind/单号 → 办理单号，防重复办
         "cases": [],     # 交接卡
         "fault": 0,      # 演示用：0 正常，1 接口没回音但其实办成了，2 一直办不成
@@ -151,35 +152,58 @@ def _vec_on():
 
 
 def scores(q, kb=None, cfg=None):
-    """每条资料对这句话的两种分数：说法重合度（lex）、语义相似度（vec），以及算不算找到。知识库页“试一下”也用它。"""
+    """检索打分，知识库页“试一下”也用它。四步：
+    1 召回：三路各打一种分——问法重合度（lex，和配好的问法比字面）、意思相近度（vec，Qdrant 稠密向量）、关键词分（bm25，Qdrant 稀疏向量）
+    2 融合：三路各自排名次，RRF 加起来（rrf），取前 cand 条做候选
+    3 过滤：停用的知识不进候选
+    4 重排：重排模型给候选逐条打相关分（rr）。问法重合过 min，或重排分过 rmin，算找到；没有重排模型时退回看意思相近度过 vmin"""
+    import rerank
     kb = kb if kb is not None else W["kb"]
     cfg = cfg or W["cfg"]
-    vs = {}
+    vs, bs = {}, {}
     on = [k for k in kb if k["on"]]
     if q.strip() and on:
         import vec
         if vec.on():
             try:
-                vs = vec.kb_scores(q, on)
+                vs, bs = vec.kb_scores(q, on)
             except Exception:  # 向量库或向量接口出问题时退回只用说法重合度
-                vs = {}
-    out = []
-    for k in kb:
-        lex = max(_score(q, x) for x in k["asks"] + [k["t"]])
-        vec = vs.get(k["id"], 0)
-        out.append({"k": k, "lex": lex, "vec": vec, "hit": k["on"] and (lex >= cfg["min"] or vec >= cfg.get("vmin", 1))})
-    out.sort(key=lambda x: -max(x["lex"], x["vec"]))
-    return out
+                vs, bs = {}, {}
+    rows = [{"k": k, "lex": max(_score(q, x) for x in k["asks"] + [k["t"]]), "vec": vs.get(k["id"], 0), "bm25": bs.get(k["id"], 0), "rr": None}
+            for k in kb]
+    live = [r for r in rows if r["k"]["on"]]
+    import vec as V
+    V.fuse(live, ("lex", "vec", "bm25"))
+    cand = sorted([r for r in live if r["rrf"] > 0], key=lambda r: -r["rrf"])[:cfg.get("cand", 5)]
+    rr = bool(rerank.on() and q.strip() and cand)
+    if rr:
+        try:
+            # 只给“标题：答案”；带上问法列表试过，分数反而偏低
+            for r, s in zip(cand, rerank.score(q, [doc_text(r["k"]) for r in cand])):
+                r["rr"] = s
+        except Exception:
+            rr = False
+    for r in rows:
+        r.setdefault("rrf", 0)
+        r["cand"] = any(r is c for c in cand)
+        sem = (r["rr"] or 0) >= cfg.get("rmin", 0.15) if rr else r["vec"] >= cfg.get("vmin", 1)
+        r["hit"] = r["k"]["on"] and (r["lex"] >= cfg["min"] or sem)
+        r["s"] = max(r["lex"], r["rr"] or 0) if rr else max(r["lex"], r["vec"])
+    rows.sort(key=lambda x: (-x["hit"], -x["s"]))
+    return rows
 
 
 def search(q, kb=None, cfg=None, why=""):
-    """返回 [(分数, 资料)]：说法重合度过 min 或语义相似度过 vmin 都算找到。why 是谁在查，记进运行轨迹。"""
+    """返回 [(分数, 资料)]：按上面四步找到的，最多 topk 条。why 是谁在查，记进运行轨迹。"""
+    import rerank
     import runlog
     cfg = cfg or W["cfg"]
-    with runlog.span("search", why=why, q=q, min=cfg["min"], vmin=cfg.get("vmin", 1), topk=cfg["topk"], vector=_vec_on()) as e:
+    with runlog.span("search", why=why, q=q, min=cfg["min"], vmin=cfg.get("vmin", 1), rmin=cfg.get("rmin", 0.15), topk=cfg["topk"],
+                     vector=_vec_on(), rerank=rerank.on()) as e:
         sc = scores(q, kb, cfg)
-        hits = [(max(x["lex"], x["vec"]), x["k"]) for x in sc if x["hit"]]
-        e["rows"] = [{"id": x["k"]["id"], "t": x["k"]["t"], "lex": round(x["lex"], 2), "vec": x["vec"], "hit": x["hit"], "on": x["k"]["on"]} for x in sc[:8]]
+        hits = [(x["s"], x["k"]) for x in sc if x["hit"]]
+        e["rows"] = [{"id": x["k"]["id"], "t": x["k"]["t"], "lex": round(x["lex"], 2), "vec": x["vec"], "bm25": x["bm25"], "rrf": x["rrf"],
+                      "cand": x["cand"], "rr": x["rr"], "hit": x["hit"], "on": x["k"]["on"]} for x in sc[:8]]
         e["used"] = [k["t"] for _, k in hits[:cfg["topk"]]]
     return hits[:cfg["topk"]]
 

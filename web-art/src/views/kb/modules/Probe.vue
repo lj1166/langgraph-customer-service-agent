@@ -6,10 +6,11 @@
       <ElInput v-model="text" type="textarea" :rows="11" placeholder="一行一句，像顾客那样说" data-act="qs" />
       <div class="fill"><span>填入：</span><a data-act="asked" @click="useAsked"><ArtSvgIcon icon="ri:chat-history-line" />顾客最近真问过的</a><a @click="text = STD.join('\n')"><ArtSvgIcon icon="ri:list-check-3" />一组标准题</a><a @click="text = ''">清空</a></div>
       <div class="th">
-        <div class="tt"><ElSwitch v-model="trial" size="small" data-act="trial" />换一组门槛对比<em>现在：说法 {{ cfg.min }}{{ cfg.vmin != null ? ` · 意思 ${cfg.vmin}` : '' }}</em></div>
+        <div class="tt"><ElSwitch v-model="trial" size="small" data-act="trial" />换一组门槛对比<em>现在：说法 {{ cfg.min }}{{ cfg.rmin != null ? ` · 重排 ${cfg.rmin}` : cfg.vmin != null ? ` · 意思 ${cfg.vmin}` : '' }}</em></div>
         <template v-if="trial">
           <div class="sl"><span>说法重合门槛</span><ElSlider v-model="tmin" :min="0.1" :max="1" :step="0.05" :show-tooltip="false" /><b>{{ tmin.toFixed(2) }}</b></div>
-          <div v-if="cfg.vmin != null" class="sl"><span>意思相近门槛</span><ElSlider v-model="tvmin" :min="0.2" :max="0.9" :step="0.02" :show-tooltip="false" /><b>{{ tvmin.toFixed(2) }}</b></div>
+          <div v-if="cfg.rmin != null" class="sl"><span>重排分门槛</span><ElSlider v-model="trmin" :min="0.02" :max="0.9" :step="0.01" :show-tooltip="false" /><b>{{ trmin.toFixed(2) }}</b></div>
+          <div v-else-if="cfg.vmin != null" class="sl"><span>意思相近门槛</span><ElSlider v-model="tvmin" :min="0.2" :max="0.9" :step="0.02" :show-tooltip="false" /><b>{{ tvmin.toFixed(2) }}</b></div>
           <p>只在这里试，不改客服正在用的门槛；试好了去画布「配置」里改。</p>
         </template>
       </div>
@@ -26,14 +27,14 @@
         <div v-else class="cd t"><span>平均最高分</span><b>{{ avg }}</b><em>每句排第一的那条的分数</em></div>
       </div>
       <div class="cd tb">
-        <div class="ch"><h4>每句的结果</h4><span>{{ res.trial ? `左边是现在的门槛（说法 ${res.min}），右边是试用门槛（说法 ${res.tmin}${res.tvmin != null ? ' · 意思 ' + res.tvmin : ''}）` : '排第一的那条和它的分数' }}</span>
+        <div class="ch"><h4>每句的结果</h4><span>{{ res.trial ? `左边是现在的门槛（说法 ${res.min}），右边是试用门槛（说法 ${res.tmin}${res.trmin != null ? ' · 重排 ' + res.trmin : res.tvmin != null ? ' · 意思 ' + res.tvmin : ''}）` : '排第一的那条和它的分数' }}</span>
           <ElSegmented v-if="res.trial" v-model="only" :options="['全部', '有变化的']" size="small" class="sg" /></div>
-        <div class="row hdr" :class="{ two: res.trial }"><span>顾客问</span><span>现在找到</span><span v-if="res.trial">换门槛后</span><span v-else>最高分（说法 / 意思）</span><span></span></div>
+        <div class="row hdr" :class="{ two: res.trial }"><span>顾客问</span><span>现在找到</span><span v-if="res.trial">换门槛后</span><span v-else>最高分（说法 / {{ res.rerank ? '重排' : '意思' }}）</span><span></span></div>
         <div v-for="(r, i) in rows" :key="r.q" class="row" :class="{ two: res.trial, ch: res.trial && diff(i) }" :data-q="r.q">
           <span class="q">{{ r.q }}</span>
           <span class="hs2"><em v-for="u in r.used" :key="u.id" @click="openKb(u.id)">{{ u.t }}</em><i v-if="!r.used.length" class="no">没找到</i></span>
           <span v-if="res.trial" class="hs2"><em v-for="u in res.trial[idx(r)].used" :key="u.id" :class="{ nw: !r.used.some((x: any) => x.id === u.id) }" @click="openKb(u.id)">{{ u.t }}</em><i v-if="!res.trial[idx(r)].used.length" class="no">没找到</i></span>
-          <span v-else class="sc">{{ r.top ? `${r.top.lex.toFixed(2)} / ${r.top.vec ? r.top.vec.toFixed(2) : '-'}` : '-' }}<small v-if="r.top">《{{ r.top.t }}》</small></span>
+          <span v-else class="sc">{{ r.top ? `${r.top.lex.toFixed(2)} / ${sem(r.top) != null ? sem(r.top).toFixed(2) : '-'}` : '-' }}<small v-if="r.top">《{{ r.top.t }}》</small></span>
           <span class="op"><a v-if="!r.used.length" @click="openEdit(null, r.q)">补成一条</a></span>
         </div>
       </div>
@@ -51,12 +52,13 @@
   const text = ref(STD.join('\n')), busy = ref(false), res = ref<any>(null), only = ref('全部')
   const cfg = ref<any>({ min: S.cfg?.min ?? 0.5, vmin: null })
   if (live.on) L.cfgNow().then((c: any) => (cfg.value = c)).catch(() => {})
-  const trial = ref(false), tmin = ref(0.5), tvmin = ref(0.52)
-  watch(trial, (v) => { if (v) { tmin.value = cfg.value.min ?? 0.5; tvmin.value = cfg.value.vmin ?? 0.52 } })
+  const trial = ref(false), tmin = ref(0.5), tvmin = ref(0.52), trmin = ref(0.15)
+  watch(trial, (v) => { if (v) { tmin.value = cfg.value.min ?? 0.5; tvmin.value = cfg.value.vmin ?? 0.52; trmin.value = cfg.value.rmin ?? 0.15 } })
+  const sem = (t: any) => (t.rr != null ? t.rr : t.vec || null)   // 有重排分看重排分，否则看意思相近度
   const qs = computed(() => [...new Set(text.value.split('\n').map((x) => x.trim()).filter(Boolean))].slice(0, 40))
   const hit = (l: any[]) => l.filter((r) => r.used.length).length
   const pct = (n: number) => (n / Math.max(1, res.value.now.length)) * 100 + '%'
-  const avg = computed(() => { const l = res.value.now.filter((r: any) => r.top); return l.length ? (l.reduce((a: number, r: any) => a + Math.max(r.top.lex, r.top.vec || 0), 0) / l.length).toFixed(2) : '-' })
+  const avg = computed(() => { const l = res.value.now.filter((r: any) => r.top); return l.length ? (l.reduce((a: number, r: any) => a + Math.max(r.top.lex, sem(r.top) || 0), 0) / l.length).toFixed(2) : '-' })
   const ids = (r: any) => r.used.map((u: any) => u.id).join(',')
   const diff = (i: number) => ids(res.value.now[i]) !== ids(res.value.trial[i])
   const gain = computed(() => res.value.now.filter((r: any, i: number) => !r.used.length && res.value.trial[i].used.length))
@@ -75,7 +77,7 @@
   async function run() {
     busy.value = true
     try {
-      res.value = await L.kbBatch(qs.value, trial.value ? { min: tmin.value, vmin: cfg.value.vmin != null ? tvmin.value : undefined } : undefined)
+      res.value = await L.kbBatch(qs.value, trial.value ? { min: tmin.value, vmin: cfg.value.vmin != null ? tvmin.value : undefined, rmin: cfg.value.rmin != null ? trmin.value : undefined } : undefined)
       only.value = '全部'
       const d = new Date(), at = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
       hist.value = [{ at, n: res.value.now.length, got: hit(res.value.now), tg: res.value.trial ? hit(res.value.trial) : null, res: res.value }, ...hist.value].slice(0, 6)

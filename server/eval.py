@@ -121,6 +121,8 @@ def run_case(G, i, turns):
 def main():
     pick = [int(x) for x in sys.argv[1:] if x.isdigit()]
     g19 = "--g19" in sys.argv
+    import rerank
+    rerank.load()          # 重排模型先加载好（服务里是启动时在后台加载）
     G = (__import__("graph19") if g19 else __import__("graph")).build()
     name = brain.model_name()
     rows = []

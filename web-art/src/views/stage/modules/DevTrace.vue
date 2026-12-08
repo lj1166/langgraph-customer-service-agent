@@ -49,13 +49,15 @@
             </template>
             <!-- 查资料 -->
             <template v-else-if="row.d.kind == 'search'">
-              <div class="grid"><span><small>谁在查</small>{{ row.d.why }}</span><span><small>查的话</small>「{{ row.d.q }}」</span><span><small>门槛</small>说法 ≥ {{ row.d.min }}{{ row.d.vector ? ` 或 意思 ≥ ${row.d.vmin}` : '（没有向量）' }}</span><span><small>最多取</small>{{ row.d.topk }} 条</span><span><small>耗时</small>{{ fmt(row.d.ms) }}</span></div>
+              <div class="grid"><span><small>谁在查</small>{{ row.d.why }}</span><span><small>查的话</small>「{{ row.d.q }}」</span><span><small>门槛</small>说法 ≥ {{ row.d.min }}{{ row.d.rerank ? ` 或 重排 ≥ ${row.d.rmin}` : row.d.vector ? ` 或 意思 ≥ ${row.d.vmin}` : '（没有向量）' }}</span><span><small>最多取</small>{{ row.d.topk }} 条</span><span><small>耗时</small>{{ fmt(row.d.ms) }}</span></div>
               <div class="sec"><label>每条资料的分数（前 8）</label>
                 <div v-for="x in row.d.rows" :key="x.id" class="sc" :class="{ hit: row.d.used.includes(x.t), off: !x.on }"><b>{{ x.t }}<small v-if="!x.on">已停用</small></b>
                   <div class="bs"><i class="bl">说法</i><div class="b"><i :style="{ width: x.lex * 100 + '%' }" :class="{ ok: x.lex >= row.d.min }"></i><s :style="{ left: row.d.min * 100 + '%' }"></s></div><span>{{ x.lex.toFixed(2) }}</span></div>
-                  <div v-if="row.d.vector" class="bs"><i class="bl">意思</i><div class="b"><i :style="{ width: x.vec * 100 + '%' }" :class="{ ok: x.vec >= row.d.vmin }"></i><s :style="{ left: row.d.vmin * 100 + '%' }"></s></div><span>{{ Number(x.vec).toFixed(2) }}</span></div>
+                  <div v-if="row.d.vector" class="bs"><i class="bl">意思</i><div class="b"><i :style="{ width: x.vec * 100 + '%' }" :class="{ ok: !row.d.rerank && x.vec >= row.d.vmin }"></i><s v-if="!row.d.rerank" :style="{ left: row.d.vmin * 100 + '%' }"></s></div><span>{{ Number(x.vec).toFixed(2) }}</span></div>
+                  <div v-if="row.d.vector && x.bm25 != null" class="bs"><i class="bl">关键词</i><div class="b"><i :style="{ width: (x.bm25 / Math.max(1, ...row.d.rows.map((y: any) => y.bm25 || 0))) * 100 + '%' }"></i></div><span>{{ Number(x.bm25).toFixed(1) }}</span></div>
+                  <div v-if="row.d.rerank" class="bs"><i class="bl">重排</i><div class="b"><i v-if="x.rr != null" :style="{ width: x.rr * 100 + '%' }" :class="{ ok: x.rr >= row.d.rmin }"></i><s :style="{ left: row.d.rmin * 100 + '%' }"></s></div><span>{{ x.rr != null ? Number(x.rr).toFixed(2) : x.on ? '没进候选' : '过滤' }}</span></div>
                   <em>{{ row.d.used.includes(x.t) ? '用上' : x.hit ? '够格没取' : '' }}</em></div>
-                <p class="mut">说法＝和资料的问法、标题有多少字面重合；意思＝向量相似度。红竖线是门槛，过一条就算找到，按分数取前 {{ row.d.topk }} 条。</p></div>
+                <p class="mut">说法＝和资料的问法、标题有多少字面重合；意思＝向量相似度；关键词＝BM25 分（jieba 分词，Qdrant 稀疏向量，条形按这几条里最高的算）。{{ row.d.rerank ? '三路名次用 RRF 融合取前几条做候选、停用的过滤掉，再由重排模型打相关分；说法或重排过红竖线算找到' : '红竖线是门槛，过一条就算找到' }}，按分数取前 {{ row.d.topk }} 条。</p></div>
             </template>
             <!-- 工具 -->
             <template v-else-if="row.d.kind == 'tool'">

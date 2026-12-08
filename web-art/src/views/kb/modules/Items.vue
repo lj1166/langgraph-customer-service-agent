@@ -51,9 +51,12 @@
         <div v-for="r in res.rows.slice(0, 5)" :key="r.id" class="rw" :data-row="r.id">
           <div class="rt"><b>{{ r.t }}</b><em :class="tag(r)[1]">{{ tag(r)[0] }}</em></div>
           <div class="br"><small>说法重合</small><div><i :style="{ width: r.lex * 100 + '%' }" :class="{ ok: r.lex >= res.min }"></i><s :style="{ left: res.min * 100 + '%' }"></s></div><b>{{ r.lex.toFixed(2) }}</b></div>
-          <div v-if="res.vector" class="br"><small>意思相近</small><div><i :style="{ width: r.vec * 100 + '%' }" :class="{ ok: r.vec >= res.vmin }"></i><s :style="{ left: res.vmin * 100 + '%' }"></s></div><b>{{ r.vec.toFixed(2) }}</b></div>
+          <div v-if="res.vector" class="br"><small>意思相近</small><div><i :style="{ width: r.vec * 100 + '%' }" :class="{ ok: !res.rerank && r.vec >= res.vmin }"></i><s v-if="!res.rerank" :style="{ left: res.vmin * 100 + '%' }"></s></div><b>{{ r.vec.toFixed(2) }}</b></div>
+          <div v-if="res.vector" class="br"><small>关键词</small><div><i :style="{ width: ((r.bm25 || 0) / Math.max(1, ...res.rows.map((x: any) => x.bm25 || 0))) * 100 + '%' }"></i></div><b>{{ (r.bm25 || 0).toFixed(1) }}</b></div>
+          <div v-if="res.rerank" class="br"><small>重排</small><div v-if="r.rr != null"><i :style="{ width: r.rr * 100 + '%' }" :class="{ ok: r.rr >= res.rmin }"></i><s :style="{ left: res.rmin * 100 + '%' }"></s></div><span v-else class="nc">{{ r.on ? '融合后没排进前 ' + res.cand + '，不重排' : '已停用，过滤掉' }}</span><b>{{ r.rr != null ? r.rr.toFixed(2) : '' }}</b></div>
         </div>
-        <p class="nt">两种分数有一种过了竖线就算找到，最多取前 {{ res.topk }} 条。{{ res.vector ? '意思相近度是把这句话转成向量，去向量库 Qdrant 里比出来的。' : '向量库没连上，只算说法重合度。' }}一批一起试、换门槛对比，去「检索测试」。</p>
+        <p v-if="res.rerank" class="nt">先三路召回：说法重合（和配好的问法比字面）、意思相近（Qdrant 稠密向量）、关键词（jieba 分词后 BM25，Qdrant 稀疏向量）；三路名次用 RRF 融合，取前 {{ res.cand }} 条，停用的过滤掉；再由本机重排模型 {{ res.rmodel }} 逐条和这句话一起看，打相关分。说法重合或重排分过竖线就算找到，最多取前 {{ res.topk }} 条。一批一起试、换门槛对比，去「检索测试」。</p>
+        <p v-else class="nt">两种分数有一种过了竖线就算找到，最多取前 {{ res.topk }} 条。{{ res.vector ? '意思相近度是把这句话转成向量，去向量库 Qdrant 里比出来的；重排模型还没加载好，先按它判断。' : '向量库没连上，只算说法重合度。' }}一批一起试、换门槛对比，去「检索测试」。</p>
         <ElButton v-if="!used.length" class="add" data-act="fill" @click="openEdit(null, q0)"><ArtSvgIcon icon="ri:add-line" class="mr-1" />把这句补成一条知识</ElButton>
       </template>
       <div v-else class="tip">保存一条知识后，会自动用它的第一种问法试一下。</div>
@@ -124,6 +127,7 @@
     .qi { display: flex; gap: 8px; } .qk { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; a { padding: 3px 10px; font-size: 12px; color: var(--art-gray-700); cursor: pointer; background: var(--art-gray-100); border-radius: 10px; &:hover { color: var(--theme-color); } } }
     .rh { display: flex; gap: 6px; align-items: flex-start; padding: 10px 12px; margin: 12px 0 8px; font-size: 13px; color: #0f7a50; background: #e6f7ef; border-radius: 12px; svg { flex-shrink: 0; margin-top: 2px; } &.no { color: #9a4b12; background: #fff0e2; } }
     .rw { padding: 9px 2px; border-bottom: 1px solid var(--art-gray-200); .rt { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; b { flex: 1; font-size: 13px; font-weight: 500; color: var(--art-gray-900); } em { padding: 1px 8px; font-size: 11.5px; font-style: normal; border-radius: 8px; &.y { color: #fff; background: var(--theme-color); } &.w { color: #9a4b12; background: #fff0e2; } &.g { color: var(--art-gray-600); background: var(--art-gray-100); } } } }
+    .nc { font-size: 11px; color: var(--art-gray-500); }
     .br { display: grid; grid-template-columns: 54px 1fr 34px; gap: 8px; align-items: center; margin: 3px 0; font-size: 11.5px; small { color: var(--art-gray-600); } b { font-weight: 500; color: var(--art-gray-800); text-align: right; } > div { position: relative; height: 7px; background: var(--art-gray-200); border-radius: 4px; i { display: block; height: 100%; background: var(--art-gray-400); border-radius: 4px; transition: width 0.6s; &.ok { background: var(--theme-color); } } s { position: absolute; top: -3px; width: 2px; height: 13px; background: #e8603c; } } }
     .nt { margin: 10px 0 0; font-size: 12px; line-height: 1.6; color: var(--art-gray-600); } .add { width: 100%; margin-top: 10px; } .tip { padding: 26px 0 10px; font-size: 12.5px; color: var(--art-gray-500); text-align: center; } }
   .fd-enter-active { transition: 0.4s; } .fd-enter-from { opacity: 0; transform: translateY(-10px); } .fd-move { transition: 0.35s; }

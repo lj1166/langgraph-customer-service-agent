@@ -23,6 +23,7 @@ from sse_starlette.sse import EventSourceResponse
 import brain
 import library
 import ops
+import rerank
 import runlog
 import vec
 import world
@@ -30,6 +31,7 @@ from graph import NODES, build
 
 G = build()
 threading.Thread(target=vec.sync_all, daemon=True).start()     # 启动时核对一遍向量库：缺的补上，多的删掉
+threading.Thread(target=rerank.load, daemon=True).start()      # 重排模型在后台加载（第一次要下载）；没加载好之前检索照旧看意思相近度
 api = FastAPI(title="客服智能体平台")
 api.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -584,23 +586,24 @@ class Ask(BaseModel):
     q: str
     min: Optional[float] = None      # 试别的门槛：不填就用画布上配的
     vmin: Optional[float] = None
+    rmin: Optional[float] = None
 
 
 def _cfg(b):
     cfg = dict(world.W.live["cfg"])
-    if b.min is not None:
-        cfg["min"] = b.min
-    if b.vmin is not None:
-        cfg["vmin"] = b.vmin
+    for k in ("min", "vmin", "rmin"):
+        if getattr(b, k) is not None:
+            cfg[k] = getattr(b, k)
     return cfg
 
 
 def _probe(q, cfg):
     rows = world.scores(q, world.W.live["kb"], cfg)
     hits = [x for x in rows if x["hit"]][:cfg["topk"]]
-    return {"min": cfg["min"], "vmin": cfg.get("vmin"), "topk": cfg["topk"], "vector": bool(world._embedder()),
-            "rows": [{"id": x["k"]["id"], "t": x["k"]["t"], "on": x["k"]["on"], "lex": x["lex"], "vec": x["vec"],
-                      "hit": x["hit"], "used": x in hits} for x in rows]}
+    return {"min": cfg["min"], "vmin": cfg.get("vmin"), "rmin": cfg.get("rmin", 0.15), "cand": cfg.get("cand", 5), "topk": cfg["topk"],
+            "vector": bool(world._embedder()), "rerank": any(x["rr"] is not None for x in rows), "rmodel": rerank.info()["model"],
+            "rows": [{"id": x["k"]["id"], "t": x["k"]["t"], "on": x["k"]["on"], "lex": x["lex"], "vec": x["vec"], "bm25": x["bm25"],
+                      "rrf": x["rrf"], "cand": x["cand"], "rr": x["rr"], "hit": x["hit"], "used": any(x is h for h in hits)} for x in rows]}
 
 
 @api.post("/api/kb/test")
@@ -613,6 +616,7 @@ class Batch(BaseModel):
     qs: list
     min: Optional[float] = None
     vmin: Optional[float] = None
+    rmin: Optional[float] = None
 
 
 @api.post("/api/kb/batch")
@@ -625,13 +629,13 @@ async def kb_batch(b: Batch):
             r = _probe(q, cfg)
             top = r["rows"][0] if r["rows"] else None
             out.append({"q": q, "used": [{"id": x["id"], "t": x["t"]} for x in r["rows"] if x["used"]],
-                        "top": top and {"t": top["t"], "lex": top["lex"], "vec": top["vec"]}})
+                        "top": top and {"t": top["t"], "lex": top["lex"], "vec": top["vec"], "rr": top["rr"]}})
         return out
     cur = world.W.live["cfg"]
-    res = {"min": cur["min"], "vmin": cur.get("vmin"), "now": await asyncio.to_thread(run, dict(cur))}
-    if b.min is not None or b.vmin is not None:
+    res = {"min": cur["min"], "vmin": cur.get("vmin"), "rmin": cur.get("rmin", 0.15), "rerank": rerank.on(), "now": await asyncio.to_thread(run, dict(cur))}
+    if b.min is not None or b.vmin is not None or b.rmin is not None:
         t = _cfg(b)
-        res.update(tmin=t["min"], tvmin=t.get("vmin"), trial=await asyncio.to_thread(run, t))
+        res.update(tmin=t["min"], tvmin=t.get("vmin"), trmin=t.get("rmin"), trial=await asyncio.to_thread(run, t))
     return res
 
 

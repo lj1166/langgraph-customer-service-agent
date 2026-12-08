@@ -217,8 +217,8 @@ def _basis(words):
             best, score = None, 0
             for w in words:
                 for h in vec.search_chunks(w, limit=12):
-                    if h["cite"] in left and h["score"] > score:
-                        best, score = left[h["cite"]], h["score"]
+                    if h["cite"] in left and h["vec"] > score:     # 门槛按意思相近度标定过（0.5），这里仍看它
+                        best, score = left[h["cite"]], h["vec"]
             return best, score
         except Exception:
             pass

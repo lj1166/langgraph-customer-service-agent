@@ -1,15 +1,21 @@
 """向量数据库：Qdrant 独立服务，数据写在磁盘上，服务重启不用重算。
 
-存两类：知识条目（集合 kb）、上传资料切出来的段落（集合 chunks）。
-检索时把顾客的话转成向量去库里查；知识或资料一改，只把改了的那几条重新算向量写回去（按文字指纹判断）。
-向量由模型接口（智谱 embedding-3）算；没配模型密钥或者向量库连不上，检索就只用说法重合度。
+存两类：知识条目（集合 kb）、上传资料切出来的段落（集合 chunks）。每一条存两种向量：
+  dense：稠密向量，模型接口（智谱 embedding-3）算的，按意思找；
+  bm25 ：稀疏向量，jieba 分词后按 BM25 算的词频分，库里按全部文档统计 IDF（Qdrant 的 IDF 修正），按关键词找。
+知识或资料一改，只把改了的那几条重新算向量写回去（按文字指纹判断）。
+没配模型密钥或者向量库连不上，检索就只用说法重合度。
 """
 import hashlib
 import json
+import logging
 import math
 import os
+import re
 import threading
 import uuid
+import zlib
+from collections import Counter
 
 import world
 
@@ -56,14 +62,51 @@ def cos(a, b):
     return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
 
 
+# ---- BM25 关键词：jieba 分词，词频按 BM25 饱和，IDF 交给 Qdrant 按库里全部文档算 ----
+K1, B = 1.2, 0.75
+STOP = set("的 了 吗 呢 吧 啊 呀 么 嘛 是 我 你 他 她 它 我们 你们 在 有 和 与 及 或 也 就 都 要 会 能 可以 怎么 怎样 如何 "
+           "什么 一下 一个 这个 那个 请问 请 想 问 下 个 把 被 给 让 就是 还 又 再 很 太 呢 哦 嗯".split())
+
+
+def toks(t):
+    import jieba
+    jieba.setLogLevel(logging.WARNING)
+    return [w for w in (x.strip() for x in jieba.lcut_for_search((t or "").lower())) if w and w not in STOP and re.search(r"\w", w)]
+
+
+def _ix(w):
+    return zlib.crc32(w.encode()) & 0x7FFFFFFF
+
+
+def sparse_doc(t, avg):
+    from qdrant_client import models as M
+    tf = Counter(toks(t))
+    dl, d = sum(tf.values()) or 1, {}
+    for w, f in tf.items():
+        d[_ix(w)] = d.get(_ix(w), 0) + f * (K1 + 1) / (f + K1 * (1 - B + B * dl / avg))
+    return M.SparseVector(indices=list(d), values=[round(v, 4) for v in d.values()])
+
+
+def sparse_q(q):
+    from qdrant_client import models as M
+    ix = sorted({_ix(w) for w in toks(q)})
+    return M.SparseVector(indices=ix, values=[1.0] * len(ix)) if ix else None
+
+
+def _old(c, coll):
+    """早先建的集合：按默认分段（每个 CPU 核一个，各预占几十 MB）或者还没有 BM25 稀疏向量，删了按现在的配置重建。"""
+    cf = c.get_collection(coll).config
+    return cf.optimizer_config.default_segment_number != 1 or "bm25" not in (cf.params.sparse_vectors or {})
+
+
 def _sync(coll, items):
     """items：[(键, 文字, 附带信息)]。库里没有或文字变了的重新算向量写入；只改了附带信息的只改信息；多出来的删掉。"""
     from qdrant_client import models as M
     c = _client()
     with _lock:
         have = c.collection_exists(coll)
-        if have and coll not in _s["h"] and c.get_collection(coll).config.optimizer_config.default_segment_number != 1:
-            c.delete_collection(coll)      # 早先按默认（每个 CPU 核一个分段，各自预占几十 MB 磁盘）建的，删了按小配置重建
+        if have and coll not in _s["h"] and _old(c, coll):
+            c.delete_collection(coll)
             have = False
         if not have:
             _s["h"][coll] = {}
@@ -80,16 +123,18 @@ def _sync(coll, items):
         new = [(i, t, p) for i, (t, p) in want.items() if (h.get(i) or (None,))[0] != _fp(t)]
         moved = [(i, t, p) for i, (t, p) in want.items() if i in h and h[i][0] == _fp(t) and h[i][1] != _fp(p)]
         gone = [i for i in h if i not in want]
+        avg = sum(len(toks(t)) for _, t, _ in items) / max(1, len(items)) or 1   # 平均文档长度，BM25 用
         for at in range(0, len(new), 32):
             part = new[at:at + 32]
             vs = embed([t for _, t, _ in part])
             if not have:
                 # 数据量小：一个分段、小日志，免得每个 CPU 核一个分段各自预占几十 MB 磁盘
-                c.create_collection(coll, vectors_config=M.VectorParams(size=len(vs[0]), distance=M.Distance.COSINE),
+                c.create_collection(coll, vectors_config={"dense": M.VectorParams(size=len(vs[0]), distance=M.Distance.COSINE)},
+                                    sparse_vectors_config={"bm25": M.SparseVectorParams(modifier=M.Modifier.IDF)},
                                     optimizers_config=M.OptimizersConfigDiff(default_segment_number=1),
                                     wal_config=M.WalConfigDiff(wal_capacity_mb=4))
                 have = True
-            c.upsert(coll, points=[M.PointStruct(id=i, vector=v, payload={**p, "text": t, "h": _fp(t), "ph": _fp(p)})
+            c.upsert(coll, points=[M.PointStruct(id=i, vector={"dense": v, "bm25": sparse_doc(t, avg)}, payload={**p, "text": t, "h": _fp(t), "ph": _fp(p)})
                                    for (i, t, p), v in zip(part, vs)])
             h.update({i: (_fp(t), _fp(p)) for i, t, p in part})
         for i, t, p in moved:
@@ -131,44 +176,80 @@ def stored(did, i, text):
     return bool(h and h[0] == _fp(text))
 
 
-def kb_scores(q, entries):
-    """每条知识和这句话的语义相似度。在库里的直接查库；沙盒里临时改过、库里没有的现算（不存）。"""
-    sync_kb()
+def _hybrid(coll, q, limit, flt=None):
+    """两路各查一次：稠密向量按意思、BM25 稀疏向量按关键词。返回 {点 id: (点, 意思分, 关键词分)}。"""
+    c = _client()
     qv = world._embedder().embed_query(q)
+    out = {}
+    for p in c.query_points(coll, query=qv, using="dense", limit=limit, query_filter=flt, with_payload=True).points:
+        out[str(p.id)] = [p, p.score, 0.0]
+    sq = sparse_q(q)
+    if sq:
+        for p in c.query_points(coll, query=sq, using="bm25", limit=limit, query_filter=flt, with_payload=True).points:
+            out.setdefault(str(p.id), [p, 0.0, 0.0])[2] = p.score
+    return out, qv
+
+
+def kb_scores(q, entries):
+    """每条知识和这句话的意思分（向量）和关键词分（BM25）。在库里的直接查库；沙盒里临时改过、库里没有的现算意思分（不存）。"""
+    sync_kb()
     n = max(1, len(_s["h"].get(KB, {})))
-    res = _client().query_points(KB, query=qv, limit=n, with_payload=["h"]).points
-    by_h = {p.payload["h"]: p.score for p in res}
-    out, miss = {}, []
+    got, qv = _hybrid(KB, q, n)
+    by_h = {p.payload["h"]: (a, b) for p, a, b in got.values()}
+    vs, bs, miss = {}, {}, []
     for k in entries:
         f = _fp(world.doc_text(k))
         if f in by_h:
-            out[k["id"]] = by_h[f]
+            vs[k["id"]], bs[k["id"]] = by_h[f]
         else:
             miss.append(k)
     for k, v in zip(miss, embed([world.doc_text(k) for k in miss])):
-        out[k["id"]] = cos(qv, v)
-    return {k: round(s, 2) for k, s in out.items()}
+        vs[k["id"]], bs[k["id"]] = cos(qv, v), 0.0
+    return {k: round(s, 2) for k, s in vs.items()}, {k: round(s, 2) for k, s in bs.items()}
 
 
 def search_chunks(q, limit=8):
-    """在全部资料段落里按意思找。"""
+    """在全部资料段落里找：向量和 BM25 各召回一批，RRF 融合，再用重排模型打分排序。"""
+    import rerank
     sync_chunks()
-    qv = world._embedder().embed_query(q)
-    res = _client().query_points(CH, query=qv, limit=limit, with_payload=True).points
-    return [{**{k: p.payload[k] for k in ("did", "doc", "i", "t", "cite", "text")}, "score": round(p.score, 3)} for p in res]
+    got, _ = _hybrid(CH, q, max(limit * 3, 20))
+    rows = [{**{k: p.payload[k] for k in ("did", "doc", "i", "t", "cite", "text")}, "vec": round(a, 3), "bm25": round(b, 2)}
+            for p, a, b in got.values()]
+    fuse(rows, ("vec", "bm25"))
+    rows = sorted(rows, key=lambda r: -r["rrf"])[:max(limit * 2, 10)]
+    if rerank.on() and rows:
+        for r, s in zip(rows, rerank.score(q, [r["t"] + "\n" + r["text"] for r in rows])):
+            r["rr"] = s
+    for r in rows:
+        r["score"] = r.get("rr", r["vec"])
+    return sorted(rows, key=lambda r: -r["score"])[:limit]
+
+
+def fuse(rows, keys, k=60):
+    """RRF 倒数排名融合：每一路按分数排名次，名次越靠前加得越多（1/(60+名次)）；没召回到的那一路不加。"""
+    for r in rows:
+        r["rrf"] = 0.0
+    for key in keys:
+        for i, r in enumerate(sorted([r for r in rows if r.get(key, 0) > 0], key=lambda r: -r[key])):
+            r["rrf"] += 1 / (k + i + 1)
+    for r in rows:
+        r["rrf"] = round(r["rrf"], 4)
 
 
 def info():
     d = {"engine": "Qdrant", "url": URL, "model": bool(world._embedder()), "ok": False, "kb": 0, "chunks": 0,
-         "dim": None, "err": ""}
+         "dim": None, "err": "", "rerank": None}
     try:
         c = _client()
         for coll in (KB, CH):
             if c.collection_exists(coll):
                 d[coll] = c.count(coll).count
-                d["dim"] = c.get_collection(coll).config.params.vectors.size
+                v = c.get_collection(coll).config.params.vectors
+                d["dim"] = (v.get("dense") if isinstance(v, dict) else v).size
         d["ok"] = True
         d["err"] = "" if d["model"] else "没配模型密钥，算不了向量"
+        import rerank
+        d["rerank"] = rerank.info()
     except Exception as e:
         d["err"] = f"向量库连不上：{type(e).__name__}"
     return d

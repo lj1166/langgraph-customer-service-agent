@@ -6,7 +6,7 @@ const API = '/api'
 
 // 节点：位置、谁来做（模型 / 代码 / 人）、能调什么
 export const NODES = [
-  { id: 'agent', name: '客服', kind: '模型', icon: 'ri:sparkling-2-line', x: 170, y: 140, does: '先由系统记起顾客订单、按原话预查资料，再由模型决定直接回答还是用工具', set: ['prompt', 'model', 'temp', 'min', 'vmin', 'topk'] },
+  { id: 'agent', name: '客服', kind: '模型', icon: 'ri:sparkling-2-line', x: 170, y: 140, does: '先由系统记起顾客订单、按原话预查资料，再由模型决定直接回答还是用工具', set: ['prompt', 'model', 'temp', 'min', 'rmin', 'vmin', 'topk'] },
   { id: 'guard', name: '系统把关', kind: '代码', icon: 'ri:shield-keyhole-line', x: 170, y: 400, does: '模型要用的每个工具都先过这里：只碰本人订单、时间只能是顾客说过的、超出规则转人工', lock: '只能动本人订单' },
   { id: 'check', name: '回话核对', kind: '代码', icon: 'ri:checkbox-multiple-line', x: 470, y: 140, does: '回复发出前核对单号、金额、天数，看内容有没有出处；对不上退回重写，编两次转人工', set: ['ground'] },
   { id: 'confirm', name: '顾客确认', kind: '人', icon: 'ri:checkbox-circle-line', x: 770, y: 140, does: '办事前停下，等顾客在确认卡上点头', lock: '办理前必须顾客确认' },
@@ -34,7 +34,8 @@ export const SETS = {
   model: { t: '模型' },
   temp: { t: '发散程度', min: 0, max: 1, step: 0.1, tip: '越低越稳，客服建议 0.2 以下。' },
   min: { t: '说法重合门槛', min: 0.2, max: 1, step: 0.05, tip: '顾客原话和资料里的问法重合多少才算找到。' },
-  vmin: { t: '意思相近门槛', min: 0.3, max: 0.9, step: 0.01, tip: '意思相近到多少才算找到。调低容易答偏，调高容易没答上。' },
+  rmin: { t: '重排分门槛', min: 0.02, max: 0.9, step: 0.01, tip: '三路召回（说法、向量、BM25 关键词）融合出候选后，重排模型给每条打相关分，过它才算找到。调低容易答偏，调高容易没答上。' },
+  vmin: { t: '意思相近门槛', min: 0.3, max: 0.9, step: 0.01, tip: '重排模型没加载好时才用：意思相近到多少才算找到。' },
   topk: { t: '最多取几条资料', min: 1, max: 5, step: 1 },
   ground: { t: '内容出处门槛', min: 0.2, max: 0.9, step: 0.05, tip: '回复里能在资料中找到出处的比例低于它，就当作编的，退回重写。' },
   retry: { t: '没办成最多重试', min: 0, max: 4, step: 1, unit: ' 次', tip: '每次重试前都先查有没有单子。' }
@@ -111,7 +112,7 @@ export function pathOf(ids, finished) {
 export const liveIds = (run) => (run?.path || []).map((p) => BY_NAME[p.n]).filter(Boolean)
 
 // ---- 配置 ----
-const PICK = ['prompt', 'model', 'temp', 'min', 'vmin', 'topk', 'ground', 'retry']
+const PICK = ['prompt', 'model', 'temp', 'min', 'rmin', 'vmin', 'topk', 'ground', 'retry']
 export async function loadCfg() {
   const c = await j('/cfg')
   Object.assign(L, { cfg: c.cfg, ver: c.ver, log: c.log, models: c.models, real: c.real })
