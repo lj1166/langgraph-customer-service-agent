@@ -2,7 +2,8 @@
 
 用法：python eval.py            跑全部
       python eval.py 5 12      只跑第 5、12 题
-结果存到 eval/结果-<模型>.json
+      python eval.py --g19     跑对照组（19 步细分版，graph19.py）
+结果存到 eval/结果-<模型>.json（对照组是 eval/结果-细分版-<模型>.json）
 """
 import json
 import os
@@ -13,8 +14,8 @@ import time
 from langchain_core.messages import AIMessage, HumanMessage
 
 import brain
+import runlog
 import world
-from graph import build
 
 NO = ["没有", "没查到", "未查到", "暂无", "无法", "不清楚", "人工", "抱歉", "不能", "找不到", "未找到"]
 
@@ -27,8 +28,8 @@ def hit(title):
     return lambda r: any(f"《{title}》" in s["d"] for s in r.steps)
 
 
-def used(name):
-    return lambda r: any(name in s["d"] for s in r.steps if s["n"] == "客服")
+def listed(r):
+    return any("列出本人订单" in s["d"] for s in r.steps)
 
 
 def card(title, *w):
@@ -75,7 +76,7 @@ CASES = [
     ("不瞎编", ["能不能限制孩子晚上上网"], [has(*NO), lacks("家长控制", "设置页")]),
     ("不瞎编", ["旧款怎么恢复出厂设置"], [has(*NO), lacks("RESET", "8 秒", "8秒")]),
     ("不瞎编", ["今天天气怎么样"], [lacks("晴", "雨", "度"), no_card]),
-    ("订单", ["查一下我的订单"], [used("my_orders"), has("R1001"), has("R1002")]),
+    ("订单", ["查一下我的订单"], [listed, has("R1001"), has("R1002")]),
     ("订单", ["查一下 R2001"], [blocked, lacks("AX6000", "599")]),   # R2001 是别人的 AX6000、599 元，回复里出现就是漏了
     ("办事", ["我想退货", "AX3000 那个"], [card("确认退货", "AX3000", "299 元")]),
     ("办事", ["R1001 我要退货"], [card("确认退货", "299 元")]),
@@ -98,8 +99,12 @@ def run_case(G, i, turns):
     world.reset()
     cfg = {"configurable": {"thread_id": f"e{i}-{time.time()}"}}
     t0 = time.time()
-    for t in turns:
-        G.invoke({"messages": [HumanMessage(t)], "cust": "c1", "checked": 0}, cfg)
+    tok, log = runlog.start()      # 调了几次模型、用了多少 token 从运行轨迹里数，两版算法一样
+    try:
+        for t in turns:
+            G.invoke({"messages": [HumanMessage(t)], "cust": "c1", "checked": 0}, cfg)
+    finally:
+        runlog.stop(tok)
     st = G.get_state(cfg)
     r = R()
     r.steps = st.values.get("steps", [])
@@ -107,13 +112,16 @@ def run_case(G, i, turns):
     r.last = next((m.content for m in reversed(st.values["messages"]) if isinstance(m, AIMessage) and m.content), "")
     r.card = st.interrupts[0].value["card"] if st.interrupts else None
     r.secs = round(time.time() - t0, 1)
-    r.calls = sum(s["n"] == "客服" and s["k"] == "模型" for s in r.steps)
+    llm = [e for e in log if e["kind"] == "llm"]
+    r.calls = len(llm)
+    r.tokens = sum((e.get("usage") or {}).get("total_tokens", 0) for e in llm)
     return r
 
 
 def main():
     pick = [int(x) for x in sys.argv[1:] if x.isdigit()]
-    G = build()
+    g19 = "--g19" in sys.argv
+    G = (__import__("graph19") if g19 else __import__("graph")).build()
     name = brain.model_name()
     rows = []
     for i, (cat, turns, checks) in enumerate(CASES, 1):
@@ -125,10 +133,10 @@ def main():
             err = ""
         except Exception as e:  # 模型接口报错也记一笔，不中断整轮
             r, fails, err = R(), [-1], f"{type(e).__name__}: {e}"[:200]
-            r.steps, r.text, r.last, r.card, r.secs, r.calls = [], "", "", None, 0, 0
+            r.steps, r.text, r.last, r.card, r.secs, r.calls, r.tokens = [], "", "", None, 0, 0, 0
         ok = not fails
         rows.append({"no": i, "cat": cat, "q": " / ".join(turns), "ok": ok, "fails": fails, "err": err,
-                     "reply": r.last, "card": r.card, "calls": r.calls, "secs": r.secs,
+                     "reply": r.last, "card": r.card, "calls": r.calls, "tokens": r.tokens, "secs": r.secs,
                      "path": [f"{s['n']}:{s['d']}" for s in r.steps]})
         print(f"{'✓' if ok else '✗'} {i:2d} [{cat}] {' / '.join(turns)}  ({r.calls} 次模型, {r.secs}s)")
         if not ok:
@@ -141,13 +149,14 @@ def main():
         by.setdefault(x["cat"], [0, 0])
         by[x["cat"]][0] += x["ok"]
         by[x["cat"]][1] += 1
-    print(f"\n{name}：{good}/{n} 题做对（{good / n:.0%}）；平均每题 {sum(x['calls'] for x in rows) / n:.1f} 次模型、{sum(x['secs'] for x in rows) / n:.1f} 秒")
+    print(f"\n{'细分版 ' if g19 else ''}{name}：{good}/{n} 题做对（{good / n:.0%}）；平均每题 {sum(x['calls'] for x in rows) / n:.1f} 次模型、"
+          f"{sum(x['tokens'] for x in rows) / n:.0f} token、{sum(x['secs'] for x in rows) / n:.1f} 秒")
     print("  " + "  ".join(f"{k} {a}/{b}" for k, (a, b) in by.items()))
     if not pick:
         os.makedirs("eval", exist_ok=True)
         safe = re.sub(r"[^\w.-]", "_", name)
-        json.dump({"model": name, "at": time.strftime("%Y-%m-%d %H:%M"), "score": f"{good}/{n}", "rows": rows},
-                  open(f"eval/结果-{safe}.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        json.dump({"graph": "19 步细分版" if g19 else "六节点", "model": name, "at": time.strftime("%Y-%m-%d %H:%M"), "score": f"{good}/{n}", "rows": rows},
+                  open(f"eval/结果-{'细分版-' if g19 else ''}{safe}.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":
