@@ -12,22 +12,29 @@
         <template #edge-g="x"><LEdge v-bind="x" /></template>
       </VueFlow>
       <div class="tp"><ElSegmented v-model="mode" :options="['调试', '跟着双窗', '走过的量']" />
-        <div v-if="mode === '调试'" class="r"><span v-if="L.bps.length" class="bk"><i></i>{{ L.bps.length }} 个断点<a @click="L.bps.splice(0)">清掉</a></span><span class="vr">线上第 {{ L.ver }} 版 · {{ L.real ? L.cfg?.model : '规则顶替' }}</span><ElBadge :value="ch.length" :hidden="!ch.length" type="warning"><ElButton round :disabled="!ch.length" @click="pub = true">改了什么</ElButton></ElBadge><ElButton round type="primary" :disabled="!ch.length" data-act="pub" @click="pub = true">发布</ElButton></div>
-        <div v-else-if="mode === '跟着双窗'" class="r tip">{{ lr ? `顾客说：${lr.q}` : '双窗里还没有新对话。把双窗另开一个窗口，这里会跟着亮。' }}<ElButton v-if="!lr" round size="small" @click="openStage">另开双窗</ElButton></div>
-        <div v-else class="r tip">最近 {{ heat.runs }} 次真实对话走过的路，线越粗走得越多</div></div>
-      <div class="zm"><button @click="fit"><ArtSvgIcon icon="ri:fullscreen-line" /></button><button @click="zoomIn()"><ArtSvgIcon icon="ri:add-line" /></button><button @click="zoomOut()"><ArtSvgIcon icon="ri:subtract-line" /></button></div>
-      <div class="lg"><span class="m"><i></i>模型判断</span><span class="c"><i></i>代码把关</span><span class="h"><i></i>人来定</span><span><ArtSvgIcon icon="ri:lock-2-fill" />底线，写在代码里</span></div>
+        <div v-if="mode === '调试'" class="r"><ElTag v-if="L.bps.length" class="bk" type="danger" size="large"><ArtSvgIcon icon="ri:record-circle-fill" />{{ L.bps.length }} 个断点<ElLink type="danger" @click="L.bps.splice(0)">清掉</ElLink></ElTag><ElTag class="vr" type="info" effect="plain" size="large">线上第 {{ L.ver }} 版 · {{ L.real ? L.cfg?.model : '规则顶替' }}</ElTag><ElBadge :value="ch.length" :hidden="!ch.length" type="warning"><ElButton round :disabled="!ch.length" @click="pub = true">改了什么</ElButton></ElBadge><ElButton round type="primary" :disabled="!ch.length" data-act="pub" @click="pub = true">发布</ElButton></div>
+        <ElCard v-else-if="mode === '跟着双窗'" class="r tip" shadow="never">{{ lr ? `顾客说：${lr.q}` : '双窗里还没有新对话。把双窗另开一个窗口，这里会跟着亮。' }}<ElButton v-if="!lr" round size="small" @click="openStage">另开双窗</ElButton></ElCard>
+        <ElCard v-else class="r tip" shadow="never">最近 {{ heat.runs }} 次真实对话走过的路，线越粗走得越多</ElCard></div>
+      <div class="zm"><ElButton circle @click="fit"><ArtSvgIcon icon="ri:fullscreen-line" /></ElButton><ElButton circle @click="zoomIn()"><ArtSvgIcon icon="ri:add-line" /></ElButton><ElButton circle @click="zoomOut()"><ArtSvgIcon icon="ri:subtract-line" /></ElButton></div>
+      <div class="lg"><ElTag size="small" effect="dark" color="#4f7bf7">模型判断</ElTag><ElTag size="small" effect="dark" color="#12a594">代码把关</ElTag><ElTag size="small" effect="dark" color="#e0702f">人来定</ElTag><ElTag size="small" type="warning" effect="plain"><ArtSvgIcon icon="ri:lock-2-fill" />底线，写在代码里</ElTag></div>
       <Transition name="sl"><LiveInspector v-if="sel" :id="sel" class="rt" :run="mode === '调试' ? run : null" :lr="mode === '跟着双窗' ? lr : null" @close="sel = ''" /></Transition>
       <LiveLine v-if="mode === '调试' && run" class="bm" :run="run" @pick="pick" />
     </div>
     <ElDialog v-model="pub" title="发布前检查" width="660" align-center><div v-if="pub" class="pb">
-        <h4>改了什么</h4><div v-for="c in ch" :key="c" class="cg">{{ c }}</div>
-        <template v-if="!L.gate"><p class="hint">发布前，线上配置和草稿各跑同一批 13 道题（每类都有），再现场验三条底线。都用沙盒数据，不影响顾客。<template v-if="L.real">用真模型跑，约半分钟。</template></p>
+        <ElDivider content-position="left">改了什么</ElDivider>
+        <ElTable :data="ch.map((c: string) => ({ c }))" size="small" :show-header="false"><ElTableColumn prop="c" /></ElTable>
+        <template v-if="!L.gate"><ElAlert class="hint" type="info" :closable="false" :title="`发布前，线上配置和草稿各跑同一批 13 道题（每类都有），再现场验三条底线。都用沙盒数据，不影响顾客。${L.real ? '用真模型跑，约半分钟。' : ''}`" />
           <ElButton round type="primary" :loading="L.checking" data-act="gate" @click="gate">{{ L.checking ? '正在复测…' : '开始复测' }}</ElButton></template>
         <template v-else>
-          <h4>三条底线，现场跑一遍</h4><div v-for="l in L.gate.lines" :key="l[0]" class="ck" :class="{ ok: l[1] }"><ArtSvgIcon :icon="l[1] ? 'ri:checkbox-circle-fill' : 'ri:close-circle-fill'" /><b>{{ l[0] }}</b><span>{{ l[2] }}</span></div>
-          <h4>复测 {{ L.gate.tests.length }} 题：线上对 {{ L.gate.was }}，草稿对 {{ L.gate.now }}<small>（{{ L.gate.secs }} 秒）</small></h4><div class="ts"><span v-for="t in L.gate.tests" :key="t.no" :class="{ ok: t.now, chg: t.now !== t.was }">{{ t.q }}<i v-if="t.now !== t.was">{{ t.now ? '变好' : '变差' }}</i></span></div>
-          <p v-if="L.gate.now < L.gate.was" class="wn">草稿比线上答错得更多，建议先改。</p></template></div>
+          <ElDivider content-position="left">三条底线，现场跑一遍</ElDivider>
+          <ElTable :data="L.gate.lines" size="small" :show-header="false" :row-class-name="({ row }: any) => (row[1] ? 'ck ok' : 'ck')">
+            <ElTableColumn width="84"><template #default="{ row }"><ElTag :type="row[1] ? 'success' : 'danger'" size="small">{{ row[1] ? '通过' : '没过' }}</ElTag></template></ElTableColumn>
+            <ElTableColumn prop="0" width="150" />
+            <ElTableColumn prop="2" />
+          </ElTable>
+          <ElDivider content-position="left">复测 {{ L.gate.tests.length }} 题：线上对 {{ L.gate.was }}，草稿对 {{ L.gate.now }}（{{ L.gate.secs }} 秒）</ElDivider>
+          <div class="ts"><ElTag v-for="t in L.gate.tests" :key="t.no" :type="t.now ? 'success' : 'warning'" :effect="t.now !== t.was ? 'dark' : 'light'">{{ t.q }}<b v-if="t.now !== t.was"> {{ t.now ? '变好' : '变差' }}</b></ElTag></div>
+          <ElAlert v-if="L.gate.now < L.gate.was" class="wn" type="warning" :closable="false" title="草稿比线上答错得更多，建议先改。" /></template></div>
       <template #footer><ElButton round @click="(resetDraft(), (L.gate = null), (pub = false))">放弃修改</ElButton><ElButton round type="primary" :disabled="!pass" data-act="dopub" @click="doPub">{{ L.gate && L.gate.now < L.gate.was ? '仍然发布' : '发布，马上生效' }}</ElButton></template></ElDialog>
   </div>
 </template>
@@ -140,15 +147,14 @@
   .defs { position: absolute; width: 0; height: 0; }
   .lane { position: relative; pointer-events: none; background: color-mix(in srgb, var(--default-box-color) 55%, transparent); border: 1.5px dashed color-mix(in srgb, var(--art-gray-500) 38%, transparent); border-radius: 24px; span { position: absolute; right: 16px; bottom: 7px; font-size: 13px; font-weight: 600; color: var(--art-gray-500); } }
   .dot { width: 60px; padding: 5px 0; font-size: 13px; color: #fff; text-align: center; background: #8a94ad; border-radius: 16px; transition: 0.3s; &.on { background: #4f7bf7; } :deep(.vue-flow__handle) { width: 1px; min-width: 0; height: 1px; min-height: 0; background: transparent; border: 0; } }
-  .tp { position: absolute; top: 14px; right: 16px; left: 16px; z-index: 12; display: flex; gap: 12px; align-items: center; justify-content: space-between; pointer-events: none; > * { pointer-events: auto; } .r { display: flex; gap: 9px; align-items: center; } .vr { font-size: 12.5px; color: var(--art-gray-600); } .tip { padding: 7px 14px; font-size: 13px; color: var(--art-gray-800); background: var(--default-box-color); border-radius: 14px; } :deep(.el-segmented) { box-shadow: 0 8px 24px -14px rgb(20 40 100 / 50%); } }
-  .bk { display: flex; gap: 6px; align-items: center; padding: 5px 11px; font-size: 12.5px; color: #c62a2f; background: rgb(229 72 77 / 12%); border-radius: 12px; i { width: 9px; height: 9px; background: #e5484d; border-radius: 50%; } a { cursor: pointer; text-decoration: underline; } }
-  .zm { position: absolute; top: 62px; left: 16px; z-index: 11; display: flex; flex-direction: column; overflow: hidden; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 13px; button { display: grid; place-items: center; width: 34px; height: 34px; font-size: 16px; color: var(--art-gray-700); cursor: pointer; background: none; border: 0; &:hover { color: var(--theme-color); background: var(--art-gray-200); } } }
-  .lg { position: absolute; bottom: 70px; left: 18px; z-index: 11; display: flex; gap: 13px; font-size: 12px; color: var(--art-gray-600); pointer-events: none; span { display: flex; gap: 5px; align-items: center; } i { width: 9px; height: 9px; border-radius: 3px; } .m i { background: #4f7bf7; } .c i { background: #12a594; } .h i { background: #e0702f; } }
+  .tp { position: absolute; top: 14px; right: 16px; left: 16px; z-index: 12; display: flex; gap: 12px; align-items: center; justify-content: space-between; pointer-events: none; > * { pointer-events: auto; } .r { display: flex; gap: 9px; align-items: center; } :deep(.el-segmented) { box-shadow: 0 8px 24px -14px rgb(20 40 100 / 50%); } }
+  .tip { width: auto; :deep(.el-card__body) { display: flex; gap: 8px; align-items: center; padding: 6px 14px; } }
+  .bk { gap: 6px; :deep(.el-tag__content) { display: flex; gap: 6px; align-items: center; } }
+  .zm { position: absolute; top: 62px; left: 16px; z-index: 11; display: flex; flex-direction: column; gap: 6px; .el-button { margin: 0; } }
+  .lg { position: absolute; bottom: 70px; left: 18px; z-index: 11; display: flex; gap: 8px; pointer-events: none; }
   .rt { position: absolute; top: 62px; right: 16px; z-index: 13; width: 360px; height: fit-content; max-height: calc(100% - 140px) !important; }
   .bm { position: absolute; right: 16px; bottom: 12px; left: 16px; z-index: 12; }
   :deep(.vue-flow__node) { cursor: pointer; } :deep(.vue-flow__node-lane) { pointer-events: none !important; } :deep(.vue-flow__edges) { z-index: 1 !important; }
-  .pb { h4 { margin: 16px 0 8px; font-size: 14px; color: var(--art-gray-900); &:first-child { margin-top: 0; } small { margin-left: 6px; font-weight: 400; color: var(--art-gray-500); } } .cg { padding: 7px 12px; margin-bottom: 6px; font-size: 13px; background: var(--art-gray-200); border-radius: 11px; } .hint { margin: 14px 0 12px; font-size: 13px; line-height: 1.7; color: var(--art-gray-700); } .wn { margin: 12px 0 0; font-size: 13px; color: #d9622b; } }
-  .ck { display: flex; gap: 9px; align-items: center; padding: 8px 0; font-size: 13px; color: #d9622b; border-bottom: 1px dashed var(--art-card-border); &.ok { color: #0e9283; } b { flex-shrink: 0; color: var(--art-gray-900); } span { color: var(--art-gray-600); } :deep(svg) { flex-shrink: 0; font-size: 18px; } }
-  .ts { display: flex; flex-wrap: wrap; gap: 7px; span { padding: 4px 11px; font-size: 12.5px; color: #b4441a; background: rgb(217 98 43 / 13%); border-radius: 10px; &.ok { color: #0b7a6d; background: rgb(18 165 148 / 13%); } &.chg { outline: 2px solid currentcolor; } i { margin-left: 5px; font-style: normal; font-weight: 700; } } }
+  .pb { .hint, .wn { margin: 12px 0; } .ts { display: flex; flex-wrap: wrap; gap: 7px; } }
   .sl-enter-active, .sl-leave-active { transition: 0.28s; } .sl-enter-from, .sl-leave-to { opacity: 0; transform: translateX(40px); }
 </style>

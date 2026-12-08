@@ -1,22 +1,40 @@
 <!-- 知识库监控：哪些知识用得多、哪些没人用、看图教学顾客走到哪、顾客想要但资料里没有的（AI 归类、拟稿、重问、发布） -->
 <template>
-  <div class="bd">
+  <div class="pb-6">
     <Top title="知识库监控" note="资料够不够、好不好用，缺什么就在这里补。" />
-    <div class="kp"><div v-for="k in tiles" :key="k.t" class="cd k"><div class="ki" :style="{ color: k.c, background: k.c + '1c' }"><ArtSvgIcon :icon="k.i" /></div><div class="kt"><span>{{ k.t }}</span><b><ArtCountTo :target="k.n" :duration="900" /><small>{{ k.u }}</small></b><em>{{ k.s }}</em></div></div></div>
-    <div class="row r1">
-      <div class="cd"><div class="ch"><h4>顾客想要但没得到的</h4><span>AI 自动归类，球越大提得越多</span><div class="lg"><span v-for="(c, k) in COL" :key="k"><i :style="{ background: c }"></i>{{ k }}</span></div></div><div class="h400"><Bubbles :list="bubbles" :sel="n?.id" :unit="live.on ? '次' : '位'" @pick="sel = $event" /></div></div>
-      <NeedLive v-if="live.on && n" :key="n.id" :n="n" :col="COL[n.kind]" @changed="pollNeeds" />
-      <div v-else-if="live.on" class="cd need"><div class="lb no">还没有顾客没得到的。顾客问到资料里没有的、或者要办没有的功能时，会自动收到这里。</div></div>
-      <div v-else-if="n" class="cd need"><div class="nh"><ElTag :color="COL[n.kind]" effect="dark" style="border: 0">{{ n.kind }}</ElTag><span>{{ cnt(n) }} 位顾客提过</span></div><h3>{{ n.t }}</h3><div v-if="!n.draft && !n.rt" class="qs"><p v-for="q in n.words" :key="q"><ArtSvgIcon icon="ri:double-quotes-l" />{{ q }}</p></div>
-        <template v-if="n.draft || n.rt"><div class="lb">AI 拟好的改法，用原话重问一遍</div><TransitionGroup tag="div" name="fd" class="cmp"><div v-for="x in rt" :key="n.id + x.q" class="cr"><div class="q">{{ x.q }}</div><div class="ba"><div class="bf"><small>改之前</small>{{ x.b }}</div><ArtSvgIcon icon="ri:arrow-right-line" /><div class="af"><small>改之后</small>{{ x.a }}</div></div></div></TransitionGroup></template>
-        <div v-else class="lb no">{{ n.now }}。{{ n.kind == '听懂了办不了' ? '这需要加功能，交给管理员决定。' : '没有依据，AI 不替你编。' }}</div>
-        <div class="nf"><ElButton v-if="n.st == '待看' && n.draft" type="primary" size="large" @click="pub"><ArtSvgIcon icon="ri:check-line" class="mr-1" />发布，顾客马上能问到</ElButton><span v-else-if="n.st == '已发布'" class="ok"><ArtSvgIcon icon="ri:checkbox-circle-fill" />已补上，再问就能答</span></div></div>
-    </div>
-    <div class="row r2">
-      <div class="cd"><div class="ch"><h4>哪些知识用得多</h4><span>近 7 天被客服引用的次数</span></div><div v-for="x in kbUse" :key="x[0]" class="hb"><span>{{ x[0] }}</span><div><i :style="{ width: (x[1] / Math.max(1, kbUse[0][1])) * 100 + '%' }"></i></div><b>{{ x[1] }}</b></div></div>
-      <div class="cd"><div class="ch"><h4>看图教学走到哪</h4><span>页面埋点</span></div><div v-for="(x, i) in funnel" :key="x[0]" class="fu"><div :style="{ width: Math.max(8, (x[1] / Math.max(1, funnel[0][1])) * 100) + '%', opacity: 1 - i * 0.16 }"><b>{{ x[1] }}</b></div><span>{{ x[0] }}，{{ funnel[0][1] ? Math.round((x[1] / funnel[0][1]) * 100) : 0 }}%</span></div></div>
-      <div class="cd"><div class="ch"><h4>近 7 天没被用到的</h4><span>可能问法写得和顾客说的对不上</span></div><div class="fl" style="max-height: 220px"><div v-for="k in idle" :key="k.id" class="id" @click="router.push({ path: '/kb', query: { open: k.id } })"><b>{{ k.t }}</b><span>{{ k.asks.length }} 种问法</span><ArtSvgIcon icon="ri:arrow-right-s-line" /></div><div v-if="!idle.length" class="emp">在用的资料都被用到过</div></div></div>
-    </div>
+    <ElRow :gutter="16">
+      <ElCol v-for="k in tiles" :key="k.t" :span="6"><ArtStatsCard :title="`${k.t}（${k.u}）`" :count="k.n" :icon="k.i" :icon-style="BG[k.c]" :description="k.s" /></ElCol>
+    </ElRow>
+    <ElRow :gutter="16" class="mt-4">
+      <ElCol :span="15"><ElCard shadow="never" class="h-full"><template #header><div class="flex items-center"><span>顾客想要但没得到的<span class="ml-2 text-xs text-g-500">AI 自动归类，球越大提得越多</span></span><span class="ml-auto"><ElTag v-for="(c, k) in COL" :key="k" :color="c" effect="dark" size="small" class="ml-2 border-0">{{ k }}</ElTag></span></div></template><div class="h-100"><Bubbles :list="bubbles" :sel="n?.id" :unit="live.on ? '次' : '位'" @pick="sel = $event" /></div></ElCard></ElCol>
+      <ElCol :span="9">
+        <NeedLive v-if="live.on && n" :key="n.id" :n="n" :col="COL[n.kind]" @changed="pollNeeds" />
+        <ElCard v-else-if="live.on" shadow="never" class="h-full"><ElEmpty :image-size="60" description="还没有顾客没得到的。顾客问到资料里没有的、或者要办没有的功能时，会自动收到这里。" /></ElCard>
+        <ElCard v-else-if="n" shadow="never" class="h-full" :body-style="{ maxHeight: '478px', overflow: 'auto' }">
+          <template #header><div class="flex items-center gap-2.5"><ElTag :color="COL[n.kind]" effect="dark" class="border-0">{{ n.kind }}</ElTag><span class="text-xs text-g-600">{{ cnt(n) }} 位顾客提过</span></div></template>
+          <h3 class="mb-2 mt-0 text-lg text-g-900">{{ n.t }}</h3>
+          <div v-if="!n.draft && !n.rt"><ElAlert v-for="q in n.words" :key="q" type="info" :closable="false" :title="q" class="mb-1.5" /></div>
+          <template v-if="n.draft || n.rt">
+            <div class="my-2 text-xs text-g-600">AI 拟好的改法，用原话重问一遍</div>
+            <div v-for="x in rt" :key="n.id + x.q" class="mb-2.5"><div class="mb-1 text-xs text-g-600">{{ x.q }}</div><ElRow :gutter="8"><ElCol :span="12"><ElAlert type="warning" :closable="false" title="改之前" :description="x.b" /></ElCol><ElCol :span="12"><ElAlert type="success" :closable="false" title="改之后" :description="x.a" /></ElCol></ElRow></div>
+          </template>
+          <ElAlert v-else type="info" :closable="false" :title="`${n.now}。${n.kind == '听懂了办不了' ? '这需要加功能，交给管理员决定。' : '没有依据，AI 不替你编。'}`" />
+          <div class="pt-2.5"><ElButton v-if="n.st == '待看' && n.draft" type="primary" size="large" class="w-full" @click="pub"><ArtSvgIcon icon="ri:check-line" class="mr-1" />发布，顾客马上能问到</ElButton><ElAlert v-else-if="n.st == '已发布'" type="success" :closable="false" show-icon title="已补上，再问就能答" /></div>
+        </ElCard>
+      </ElCol>
+    </ElRow>
+    <ElRow :gutter="16" class="mt-4">
+      <ElCol :span="8"><ElCard shadow="never" class="h-full"><template #header>哪些知识用得多<span class="ml-2 text-xs text-g-500">近 7 天被客服引用的次数</span></template>
+        <div v-for="x in kbUse" :key="x[0]" class="mb-2"><div class="mb-1 truncate text-xs text-g-700">{{ x[0] }}</div><ElProgress :percentage="(Number(x[1]) / Math.max(1, Number(kbUse[0][1]))) * 100" :format="() => `${x[1]}`" /></div></ElCard></ElCol>
+      <ElCol :span="8"><ElCard shadow="never" class="h-full"><template #header>看图教学走到哪<span class="ml-2 text-xs text-g-500">页面埋点</span></template>
+        <div v-for="x in funnel" :key="x[0]" class="mb-2"><div class="mb-1 text-xs text-g-700">{{ x[0] }}，{{ funnel[0][1] ? Math.round((x[1] / funnel[0][1]) * 100) : 0 }}%</div><ElProgress :percentage="Math.max(2, (x[1] / Math.max(1, funnel[0][1])) * 100)" :format="() => `${x[1]}`" /></div></ElCard></ElCol>
+      <ElCol :span="8"><ElCard shadow="never" class="h-full"><template #header>近 7 天没被用到的<span class="ml-2 text-xs text-g-500">可能问法写得和顾客说的对不上</span></template>
+        <ElTable :data="idle" max-height="220" size="small" :show-header="false" @row-click="router.push({ path: '/kb', query: { open: $event.id } })">
+          <ElTableColumn prop="t" show-overflow-tooltip />
+          <ElTableColumn width="90" align="right"><template #default="{ row }"><span class="text-xs text-g-500">{{ row.asks.length }} 种问法</span></template></ElTableColumn>
+          <template #empty>在用的资料都被用到过</template>
+        </ElTable></ElCard></ElCol>
+    </ElRow>
   </div>
 </template>
 <script setup lang="ts">
@@ -27,6 +45,7 @@
   import Bubbles from './modules/Bubbles.vue'
   import NeedLive from './modules/NeedLive.vue'
   import Top from './modules/Top.vue'
+  import { BG } from './modules/chart'
   defineOptions({ name: 'MonitorKb' })
   const router = useRouter()
   const COL: Record<string, string> = { 没资料: '#4F7BF7', 有资料没答好: '#DE6A2B', 听懂了办不了: '#0E9283' }
@@ -57,11 +76,3 @@
     ]
   })
 </script>
-<style scoped lang="scss">
-  @use './modules/m.scss';
-  .r1 { grid-template-columns: minmax(0, 1fr) 430px; }
-  .r2 { grid-template-columns: repeat(3, 1fr); }
-  .fu { display: flex; flex-direction: column; align-items: center; padding: 3px 0; > div { height: 28px; line-height: 28px; text-align: center; background: linear-gradient(90deg, #4f7bf7, #7f9dff); border-radius: 9px; b { font-size: 12.5px; color: #fff; } } span { margin-top: 2px; font-size: 11.5px; color: var(--art-gray-600); } }
-  .id { display: flex; gap: 8px; align-items: center; padding: 9px 10px; cursor: pointer; border-radius: 11px; &:hover { background: var(--art-gray-200); } b { flex: 1; overflow: hidden; font-size: 13px; font-weight: 500; color: var(--art-gray-900); text-overflow: ellipsis; white-space: nowrap; } span { font-size: 11.5px; color: var(--art-gray-500); } }
-  .need { display: flex; flex-direction: column; max-height: 478px; .nh { display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: var(--art-gray-600); } h3 { margin: 10px 0 8px; font-size: 20px; color: var(--art-gray-900); } .qs p { display: flex; gap: 6px; align-items: center; padding: 7px 12px; margin: 0 0 6px; font-size: 13px; color: var(--art-gray-800); background: var(--art-gray-100); border-radius: 11px; .art-svg-icon { flex-shrink: 0; color: var(--theme-color); } } .lb { margin: 8px 0; font-size: 12.5px; color: var(--art-gray-600); &.no { flex: 1; padding: 12px; line-height: 1.7; background: var(--art-gray-100); border-radius: 12px; } } .cmp { flex: 1; overflow: hidden auto; scrollbar-width: thin; } .cr { margin-bottom: 10px; .q { margin-bottom: 4px; font-size: 12px; color: var(--art-gray-600); } } .ba { display: grid; grid-template-columns: 1fr 18px 1.3fr; gap: 6px; align-items: center; color: var(--art-gray-600); > div { padding: 8px 11px; font-size: 12.5px; line-height: 1.5; border-radius: 11px; small { display: block; opacity: 0.75; } } .bf { color: #9a3412; background: #ffece0; } .af { color: #0b6f63; background: #dcf5f0; } } .nf { padding-top: 10px; .el-button { width: 100%; } .ok { display: flex; gap: 6px; align-items: center; justify-content: center; padding: 10px; font-size: 14px; color: #0b6f63; background: #dcf5f0; border-radius: 12px; } } }
-</style>

@@ -1,92 +1,113 @@
 <!-- 运行时调试面板（给开发者）：每一轮按节点分段的瀑布图，节点下面是这一步里调模型、看图、查资料、调工具、回话核对的每一次；
      点任一行看原样的输入输出：发给模型的系统提示和对话、模型回的工具调用和 token、每条资料的两种分数和门槛、工具入参和结果、核对的出处比例 -->
 <template>
-  <div class="dev">
+  <ElCard class="dev" shadow="never">
     <div class="hd">
       <div class="tl"><ArtSvgIcon icon="ri:bug-line" /><b>运行时调试</b><span v-if="live.on">线程 {{ S.thread }}</span></div>
-      <div class="tabs"><button v-for="(t, i) in turns" :key="t.id" :class="{ on: cur && cur.id == t.id }" :title="t.q" @click="pick(t)"><i v-if="!t.done" class="dot"></i>{{ turns.length - i }}. {{ t.q.slice(0, 12) }}{{ t.q.length > 12 ? '…' : '' }}</button></div>
+      <ElTabs class="tabs" :model-value="cur?.id" @tab-change="(id: any) => pick(turns.find((t) => t.id === id))">
+        <ElTabPane v-for="(t, i) in turns" :key="t.id" :name="t.id"><template #label><span :title="t.q"><ArtSvgIcon v-if="!t.done" icon="ri:loader-4-line" class="animate-spin" /> {{ turns.length - i }}. {{ t.q.slice(0, 12) }}{{ t.q.length > 12 ? '…' : '' }}</span></template></ElTabPane>
+      </ElTabs>
       <ElButton size="small" data-act="simple" @click="$emit('close')"><ArtSvgIcon icon="ri:contract-left-right-line" class="mr-1" />简洁版</ElButton>
     </div>
-    <div v-if="!live.on" class="emp">详细链路要接上后端（双击 启动.bat 起的服务）才有；离线演示只有简洁版。</div>
-    <div v-else-if="!cur" class="emp">顾客说一句，这里按节点列出这一轮的每一次模型调用、检索、工具调用和核对。</div>
+    <ElEmpty v-if="!live.on" class="emp" :image-size="40" description="详细链路要接上后端（双击 启动.bat 起的服务）才有；离线演示只有简洁版。" />
+    <ElEmpty v-else-if="!cur" class="emp" :image-size="40" description="顾客说一句，这里按节点列出这一轮的每一次模型调用、检索、工具调用和核对。" />
     <template v-else>
       <div class="kv">
-        <span><small>总耗时</small><b>{{ fmt(cur.ms ?? Date.now() - cur.t0 * 1000) }}</b></span>
-        <span><small>节点</small><b>{{ spans.length }}</b></span>
-        <span><small>调模型</small><b>{{ count('llm') + count('vision') }} 次</b></span>
-        <span><small>token 入 / 出</small><b>{{ tok.i }} / {{ tok.o }}</b></span>
-        <span><small>查资料</small><b>{{ count('search') }} 次</b></span>
-        <span><small>工具</small><b>{{ count('tool') }} 次</b></span>
-        <span :class="{ red: blocked }"><small>拦下 / 退回</small><b>{{ blocked }}</b></span>
-        <span v-if="cur.error" class="red"><small>出错</small><b>{{ cur.error }}</b></span>
-        <a class="cp" title="复制这一轮的完整轨迹 JSON" @click="copy(cur)"><ArtSvgIcon icon="ri:file-copy-line" />JSON</a>
+        <ElDescriptions :column="4" direction="vertical" size="small" border>
+          <ElDescriptionsItem label="总耗时">{{ fmt(cur.ms ?? Date.now() - cur.t0 * 1000) }}</ElDescriptionsItem>
+          <ElDescriptionsItem label="节点">{{ spans.length }}</ElDescriptionsItem>
+          <ElDescriptionsItem label="调模型">{{ count('llm') + count('vision') }} 次</ElDescriptionsItem>
+          <ElDescriptionsItem label="token 入 / 出">{{ tok.i }} / {{ tok.o }}</ElDescriptionsItem>
+          <ElDescriptionsItem label="查资料">{{ count('search') }} 次</ElDescriptionsItem>
+          <ElDescriptionsItem label="工具">{{ count('tool') }} 次</ElDescriptionsItem>
+          <ElDescriptionsItem label="拦下 / 退回"><ElText :type="blocked ? 'danger' : undefined">{{ blocked }}</ElText></ElDescriptionsItem>
+          <ElDescriptionsItem v-if="cur.error" label="出错"><ElText type="danger">{{ cur.error }}</ElText></ElDescriptionsItem>
+        </ElDescriptions>
+        <ElButton class="cp" link type="primary" title="复制这一轮的完整轨迹 JSON" @click="copy(cur)"><ArtSvgIcon icon="ri:file-copy-line" />JSON</ElButton>
       </div>
       <div class="main">
         <div class="wf">
-          <div class="ax"><div></div><div class="tk"><div class="tr"><span v-for="x in ticks" :key="x" :style="{ left: (x / total) * 100 + '%' }">{{ fmt(x) }}</span></div><small></small></div></div>
-          <div v-for="r in rows" :key="r.key" class="rw" :class="[r.lv ? 'ev' : 'sp', r.cls, { on: sel == r.key }]" :data-row="r.key" @click="sel = r.key">
-            <div class="lb"><i class="ic"><ArtSvgIcon :icon="r.icon" /></i><b>{{ r.title }}</b><em v-if="r.tag" :class="r.tagc">{{ r.tag }}</em></div>
-            <div class="tk"><div class="tr"><div class="bar" :style="bar(r)"></div></div><small>{{ r.ms == null ? '' : fmt(r.ms) }}</small></div>
-          </div>
+          <ElTable :data="rows" size="small" row-key="key" :row-class-name="({ row: r }: any) => `${r.lv ? 'ev' : 'sp'} ${r.cls} ${sel == r.key ? 'on' : ''}`" @row-click="(r: any) => (sel = r.key)">
+            <ElTableColumn min-width="48"><template #default="{ row: r }"><div class="rw lb" :data-row="r.key" @click="sel = r.key"><ArtSvgIcon class="ic" :icon="r.icon" /><b>{{ r.title }}</b><ElTag v-if="r.tag" size="small" :type="TT[r.tagc] as any">{{ r.tag }}</ElTag></div></template></ElTableColumn>
+            <ElTableColumn min-width="52"><template #header><div class="ax"><span v-for="x in ticks" :key="x" :style="{ left: (x / total) * 100 + '%' }">{{ fmt(x) }}</span></div></template><template #default="{ row: r }"><div class="tr"><div class="bar" :style="bar(r)"></div></div></template></ElTableColumn>
+            <ElTableColumn width="66" align="right"><template #default="{ row: r }"><ElText size="small" type="info">{{ r.ms == null ? '' : fmt(r.ms) }}</ElText></template></ElTableColumn>
+          </ElTable>
           <div v-if="!cur.done" class="run"><ArtSvgIcon icon="ri:loader-4-line" class="spin" />还在跑……</div>
         </div>
-        <div class="dt">
+        <ElScrollbar class="dt">
           <template v-if="row">
-            <h4><i class="ic" :class="row.cls"><ArtSvgIcon :icon="row.icon" /></i>{{ row.title }}</h4>
+            <h4><ArtSvgIcon class="ic" :icon="row.icon" :class="row.cls" />{{ row.title }}</h4>
             <!-- 节点 -->
             <template v-if="!row.lv">
-              <div class="sec"><label>这一步做了什么</label><p v-for="(s, i) in row.d.steps" :key="i" class="st" :class="{ red: s.k == '拦下' }">{{ s.d }}</p><p v-if="!row.d.steps.length" class="mut">（没有记步骤）</p></div>
-              <div v-if="row.d.wait" class="sec"><label>停下等待</label><pre>{{ js(row.d.wait) }}</pre></div>
-              <div v-if="row.d.writes.length" class="sec"><label>往对话里写了 {{ row.d.writes.length }} 条</label><div v-for="(m, i) in row.d.writes" :key="i" class="msg"><em :class="m.type">{{ TY[m.type] || m.type }}{{ m.name ? ' · ' + m.name : '' }}</em><pre>{{ m.raw_calls ? js(m.raw_calls) : m.text || '（空）' }}</pre></div></div>
-              <div v-if="Object.keys(row.d.set).length" class="sec"><label>状态变化</label><pre>{{ js(row.d.set) }}</pre></div>
+              <div class="sec"><ElText tag="b" size="small" class="lab">这一步做了什么</ElText>
+                <ElTimeline v-if="row.d.steps.length" class="tlv"><ElTimelineItem v-for="(s, i) in row.d.steps" :key="i" :type="s.k == '拦下' ? 'danger' : 'primary'" hollow>{{ s.d }}</ElTimelineItem></ElTimeline>
+                <ElText v-else type="info" size="small">（没有记步骤）</ElText></div>
+              <div v-if="row.d.wait" class="sec"><ElText tag="b" size="small" class="lab">停下等待</ElText><pre>{{ js(row.d.wait) }}</pre></div>
+              <div v-if="row.d.writes.length" class="sec"><ElText tag="b" size="small" class="lab">往对话里写了 {{ row.d.writes.length }} 条</ElText><div v-for="(m, i) in row.d.writes" :key="i" class="msg"><ElTag size="small" :type="(MT[m.type] || 'info') as any">{{ TY[m.type] || m.type }}{{ m.name ? ' · ' + m.name : '' }}</ElTag><pre>{{ m.raw_calls ? js(m.raw_calls) : m.text || '（空）' }}</pre></div></div>
+              <div v-if="Object.keys(row.d.set).length" class="sec"><ElText tag="b" size="small" class="lab">状态变化</ElText><pre>{{ js(row.d.set) }}</pre></div>
             </template>
             <!-- 调模型 -->
             <template v-else-if="row.d.kind == 'llm'">
-              <div class="grid"><span><small>模型</small>{{ row.d.model }}</span><span><small>发散程度</small>{{ row.d.temp }}</span><span><small>耗时</small>{{ fmt(row.d.ms) }}</span><span><small>token 入 / 出</small>{{ row.d.usage?.input_tokens ?? '—' }} / {{ row.d.usage?.output_tokens ?? '—' }}</span><span><small>结束原因</small>{{ row.d.finish || '—' }}</span><span><small>可用工具</small>{{ row.d.tools.length }} 个</span></div>
-              <div class="sec"><label>模型回的（原样）</label><pre v-if="row.d.out?.calls" class="hi">{{ js(row.d.out.calls) }}</pre><pre v-else class="hi">{{ row.d.out?.text || row.d.error || '（空）' }}</pre></div>
-              <details class="sec" open><summary>系统提示 + 系统放进去的上下文（{{ row.d.system.length }} 字）</summary><pre class="ctx" v-html="ctxHtml(row.d.system)"></pre></details>
-              <details class="sec"><summary>发过去的对话（{{ row.d.input.length }} 条{{ row.d.skipped ? `，更早的 ${row.d.skipped} 条省略` : '' }}）</summary><div v-for="(m, i) in row.d.input" :key="i" class="msg"><em :class="m.type">{{ TY[m.type] || m.type }}{{ m.name ? ' · ' + m.name : '' }}</em><pre>{{ m.calls ? js(m.calls) : m.text || '（空）' }}</pre></div></details>
+              <ElDescriptions :column="3" direction="vertical" size="small" border>
+                <ElDescriptionsItem label="模型">{{ row.d.model }}</ElDescriptionsItem><ElDescriptionsItem label="发散程度">{{ row.d.temp }}</ElDescriptionsItem><ElDescriptionsItem label="耗时">{{ fmt(row.d.ms) }}</ElDescriptionsItem>
+                <ElDescriptionsItem label="token 入 / 出">{{ row.d.usage?.input_tokens ?? '—' }} / {{ row.d.usage?.output_tokens ?? '—' }}</ElDescriptionsItem><ElDescriptionsItem label="结束原因">{{ row.d.finish || '—' }}</ElDescriptionsItem><ElDescriptionsItem label="可用工具">{{ row.d.tools.length }} 个</ElDescriptionsItem>
+              </ElDescriptions>
+              <div class="sec"><ElText tag="b" size="small" class="lab">模型回的（原样）</ElText><pre v-if="row.d.out?.calls" class="hi">{{ js(row.d.out.calls) }}</pre><pre v-else class="hi">{{ row.d.out?.text || row.d.error || '（空）' }}</pre></div>
+              <ElCollapse v-model="openNames" class="sec">
+                <ElCollapseItem :title="`系统提示 + 系统放进去的上下文（${row.d.system.length} 字）`" name="sys"><pre class="ctx" v-html="ctxHtml(row.d.system)"></pre></ElCollapseItem>
+                <ElCollapseItem :title="`发过去的对话（${row.d.input.length} 条${row.d.skipped ? `，更早的 ${row.d.skipped} 条省略` : ''}）`" name="inp"><div v-for="(m, i) in row.d.input" :key="i" class="msg"><ElTag size="small" :type="(MT[m.type] || 'info') as any">{{ TY[m.type] || m.type }}{{ m.name ? ' · ' + m.name : '' }}</ElTag><pre>{{ m.calls ? js(m.calls) : m.text || '（空）' }}</pre></div></ElCollapseItem>
+              </ElCollapse>
             </template>
             <!-- 查资料 -->
             <template v-else-if="row.d.kind == 'search'">
-              <div class="grid"><span><small>谁在查</small>{{ row.d.why }}</span><span><small>查的话</small>「{{ row.d.q }}」</span><span><small>门槛</small>说法 ≥ {{ row.d.min }}{{ row.d.rerank ? ` 或 重排 ≥ ${row.d.rmin}` : row.d.vector ? ` 或 意思 ≥ ${row.d.vmin}` : '（没有向量）' }}</span><span><small>最多取</small>{{ row.d.topk }} 条</span><span><small>耗时</small>{{ fmt(row.d.ms) }}</span></div>
-              <div class="sec"><label>每条资料的分数（前 8）</label>
-                <div v-for="x in row.d.rows" :key="x.id" class="sc" :class="{ hit: row.d.used.includes(x.t), off: !x.on }"><b>{{ x.t }}<small v-if="!x.on">已停用</small></b>
-                  <div class="bs"><i class="bl">说法</i><div class="b"><i :style="{ width: x.lex * 100 + '%' }" :class="{ ok: x.lex >= row.d.min }"></i><s :style="{ left: row.d.min * 100 + '%' }"></s></div><span>{{ x.lex.toFixed(2) }}</span></div>
-                  <div v-if="row.d.vector" class="bs"><i class="bl">意思</i><div class="b"><i :style="{ width: x.vec * 100 + '%' }" :class="{ ok: !row.d.rerank && x.vec >= row.d.vmin }"></i><s v-if="!row.d.rerank" :style="{ left: row.d.vmin * 100 + '%' }"></s></div><span>{{ Number(x.vec).toFixed(2) }}</span></div>
-                  <div v-if="row.d.vector && x.bm25 != null" class="bs"><i class="bl">关键词</i><div class="b"><i :style="{ width: (x.bm25 / Math.max(1, ...row.d.rows.map((y: any) => y.bm25 || 0))) * 100 + '%' }"></i></div><span>{{ Number(x.bm25).toFixed(1) }}</span></div>
-                  <div v-if="row.d.rerank" class="bs"><i class="bl">重排</i><div class="b"><i v-if="x.rr != null" :style="{ width: x.rr * 100 + '%' }" :class="{ ok: x.rr >= row.d.rmin }"></i><s :style="{ left: row.d.rmin * 100 + '%' }"></s></div><span>{{ x.rr != null ? Number(x.rr).toFixed(2) : x.on ? '没进候选' : '过滤' }}</span></div>
-                  <em>{{ row.d.used.includes(x.t) ? '用上' : x.hit ? '够格没取' : '' }}</em></div>
-                <p class="mut">说法＝和资料的问法、标题有多少字面重合；意思＝向量相似度；关键词＝BM25 分（jieba 分词，Qdrant 稀疏向量，条形按这几条里最高的算）。{{ row.d.rerank ? '三路名次用 RRF 融合取前几条做候选、停用的过滤掉，再由重排模型打相关分；说法或重排过红竖线算找到' : '红竖线是门槛，过一条就算找到' }}，按分数取前 {{ row.d.topk }} 条。</p></div>
+              <ElDescriptions :column="3" direction="vertical" size="small" border>
+                <ElDescriptionsItem label="谁在查">{{ row.d.why }}</ElDescriptionsItem><ElDescriptionsItem label="查的话">「{{ row.d.q }}」</ElDescriptionsItem><ElDescriptionsItem label="门槛">说法 ≥ {{ row.d.min }}{{ row.d.rerank ? ` 或 重排 ≥ ${row.d.rmin}` : row.d.vector ? ` 或 意思 ≥ ${row.d.vmin}` : '（没有向量）' }}</ElDescriptionsItem>
+                <ElDescriptionsItem label="最多取">{{ row.d.topk }} 条</ElDescriptionsItem><ElDescriptionsItem label="耗时">{{ fmt(row.d.ms) }}</ElDescriptionsItem>
+              </ElDescriptions>
+              <div class="sec"><ElText tag="b" size="small" class="lab">每条资料的分数（前 8）</ElText>
+                <ElCard v-for="x in row.d.rows" :key="x.id" class="sc" :class="{ hit: row.d.used.includes(x.t), off: !x.on }" :shadow="row.d.used.includes(x.t) ? 'always' : 'never'">
+                  <div class="th"><b>{{ x.t }}</b><ElTag v-if="!x.on" size="small" type="info">已停用</ElTag><ElTag v-if="row.d.used.includes(x.t) || x.hit" size="small" :type="row.d.used.includes(x.t) ? 'success' : 'info'" effect="plain" class="ml-auto">{{ row.d.used.includes(x.t) ? '用上' : '够格没取' }}</ElTag></div>
+                  <div class="bs"><span class="bl">说法</span><ElProgress :percentage="pct(x.lex)" :stroke-width="8" :color="x.lex >= row.d.min ? '#12a594' : '#b6bfd3'" :format="() => `${x.lex.toFixed(2)} · 门槛 ${row.d.min}`" /></div>
+                  <div v-if="row.d.vector" class="bs"><span class="bl">意思</span><ElProgress :percentage="pct(x.vec)" :stroke-width="8" :color="!row.d.rerank && x.vec >= row.d.vmin ? '#12a594' : '#b6bfd3'" :format="() => Number(x.vec).toFixed(2) + (row.d.rerank ? '' : ` · 门槛 ${row.d.vmin}`)" /></div>
+                  <div v-if="row.d.vector && x.bm25 != null" class="bs"><span class="bl">关键词</span><ElProgress :percentage="pct(x.bm25 / Math.max(1, ...row.d.rows.map((y: any) => y.bm25 || 0)))" :stroke-width="8" color="#b6bfd3" :format="() => Number(x.bm25).toFixed(1)" /></div>
+                  <div v-if="row.d.rerank" class="bs"><span class="bl">重排</span><ElProgress :percentage="x.rr != null ? pct(x.rr) : 0" :stroke-width="8" :color="x.rr != null && x.rr >= row.d.rmin ? '#12a594' : '#b6bfd3'" :format="() => (x.rr != null ? Number(x.rr).toFixed(2) + ` · 门槛 ${row.d.rmin}` : x.on ? '没进候选' : '过滤')" /></div>
+                </ElCard>
+                <ElText type="info" size="small" class="mut">说法＝和资料的问法、标题有多少字面重合；意思＝向量相似度；关键词＝BM25 分（jieba 分词，Qdrant 稀疏向量，条形按这几条里最高的算）。{{ row.d.rerank ? '三路名次用 RRF 融合取前几条做候选、停用的过滤掉，再由重排模型打相关分；说法或重排过门槛算找到' : '过一条门槛就算找到' }}，按分数取前 {{ row.d.topk }} 条。</ElText></div>
             </template>
             <!-- 工具 -->
             <template v-else-if="row.d.kind == 'tool'">
-              <div class="grid"><span><small>工具</small>{{ row.d.name }}</span><span><small>系统把关</small><b :class="row.tagc">{{ row.d.verdict }}</b></span><span v-if="row.d.ms != null"><small>耗时</small>{{ fmt(row.d.ms) }}</span></div>
-              <div v-if="row.d.why && row.d.why.length" class="sec"><label>为什么</label><p v-for="w in row.d.why" :key="w" class="st">{{ w }}</p></div>
-              <div class="sec"><label>入参（模型给的）</label><pre>{{ js(row.d.args) }}</pre></div>
-              <div class="sec"><label>结果（回给模型的）</label><pre class="hi">{{ js(row.d.result) }}</pre></div>
+              <ElDescriptions :column="3" direction="vertical" size="small" border>
+                <ElDescriptionsItem label="工具">{{ row.d.name }}</ElDescriptionsItem><ElDescriptionsItem label="系统把关"><ElTag size="small" :type="TT[row.tagc] as any">{{ row.d.verdict }}</ElTag></ElDescriptionsItem><ElDescriptionsItem v-if="row.d.ms != null" label="耗时">{{ fmt(row.d.ms) }}</ElDescriptionsItem>
+              </ElDescriptions>
+              <div v-if="row.d.why && row.d.why.length" class="sec"><ElText tag="b" size="small" class="lab">为什么</ElText><ElTimeline class="tlv"><ElTimelineItem v-for="w in row.d.why" :key="w" hollow>{{ w }}</ElTimelineItem></ElTimeline></div>
+              <div class="sec"><ElText tag="b" size="small" class="lab">入参（模型给的）</ElText><pre>{{ js(row.d.args) }}</pre></div>
+              <div class="sec"><ElText tag="b" size="small" class="lab">结果（回给模型的）</ElText><pre class="hi">{{ js(row.d.result) }}</pre></div>
             </template>
             <!-- 回话核对 -->
             <template v-else-if="row.d.kind == 'check'">
-              <div class="grid"><span><small>结论</small><b :class="row.tagc">{{ row.d.verdict }}</b></span><span v-if="row.d.g != null"><small>有出处的比例</small>{{ Math.round(row.d.g * 100) }}%（门槛 {{ Math.round(row.d.need * 100) }}%）</span><span v-if="row.d.tries != null"><small>第几次核对</small>{{ row.d.tries + 1 }}</span></div>
-              <div v-if="row.d.g != null" class="sec"><label>有出处的比例</label><div class="b big"><i :style="{ width: row.d.g * 100 + '%' }" :class="{ ok: row.d.g >= row.d.need }"></i><s :style="{ left: row.d.need * 100 + '%' }"></s></div><p class="mut">{{ row.d.long ? '' : '回复不到 40 字，不按比例卡；' }}{{ row.d.ask ? '回复在追问，不按比例卡；' : '' }}比例按两字片段在【参考资料】和这一轮记录里找得到的算。</p></div>
-              <div v-if="row.d.tokens" class="sec"><label>单号、金额、天数</label><p><em v-for="t in row.d.tokens" :key="t" class="tkn" :class="{ bad: row.d.bad.includes(t) }">{{ t }}</em><span v-if="!row.d.tokens.length" class="mut">回复里没有</span></p></div>
-              <div v-if="row.d.claim" class="sec"><label>还没办却说</label><p class="st red">“{{ row.d.claim }}”</p></div>
-              <div class="sec"><label>被核对的回复</label><pre>{{ row.d.reply }}</pre></div>
+              <ElDescriptions :column="3" direction="vertical" size="small" border>
+                <ElDescriptionsItem label="结论"><ElTag size="small" :type="TT[row.tagc] as any">{{ row.d.verdict }}</ElTag></ElDescriptionsItem><ElDescriptionsItem v-if="row.d.g != null" label="有出处的比例">{{ Math.round(row.d.g * 100) }}%（门槛 {{ Math.round(row.d.need * 100) }}%）</ElDescriptionsItem><ElDescriptionsItem v-if="row.d.tries != null" label="第几次核对">{{ row.d.tries + 1 }}</ElDescriptionsItem>
+              </ElDescriptions>
+              <div v-if="row.d.g != null" class="sec"><ElText tag="b" size="small" class="lab">有出处的比例</ElText><ElProgress :percentage="pct(row.d.g)" :stroke-width="12" :color="row.d.g >= row.d.need ? '#12a594' : '#b6bfd3'" :format="() => `${Math.round(row.d.g * 100)}% · 门槛 ${Math.round(row.d.need * 100)}%`" /><ElText type="info" size="small" class="mut">{{ row.d.long ? '' : '回复不到 40 字，不按比例卡；' }}{{ row.d.ask ? '回复在追问，不按比例卡；' : '' }}比例按两字片段在【参考资料】和这一轮记录里找得到的算。</ElText></div>
+              <div v-if="row.d.tokens" class="sec"><ElText tag="b" size="small" class="lab">单号、金额、天数</ElText><p><ElTag v-for="t in row.d.tokens" :key="t" class="tkn" size="small" :type="row.d.bad.includes(t) ? 'danger' : 'success'">{{ t }}</ElTag><ElText v-if="!row.d.tokens.length" type="info" size="small">回复里没有</ElText></p></div>
+              <div v-if="row.d.claim" class="sec"><ElText tag="b" size="small" class="lab">还没办却说</ElText><ElAlert type="error" :closable="false" :title="`“${row.d.claim}”`" /></div>
+              <div class="sec"><ElText tag="b" size="small" class="lab">被核对的回复</ElText><pre>{{ row.d.reply }}</pre></div>
             </template>
             <!-- 看图 -->
             <template v-else-if="row.d.kind == 'vision'">
-              <div class="grid"><span><small>模型</small>{{ row.d.model }}</span><span><small>图片</small>{{ row.d.file }}</span><span><small>耗时</small>{{ fmt(row.d.ms) }}</span><span><small>认成</small>{{ row.d.out }}</span></div>
-              <div class="sec"><label>模型原样回的</label><pre class="hi">{{ row.d.raw }}</pre></div>
-              <details class="sec"><summary>看图提示</summary><pre>{{ row.d.prompt }}</pre></details>
+              <ElDescriptions :column="2" direction="vertical" size="small" border>
+                <ElDescriptionsItem label="模型">{{ row.d.model }}</ElDescriptionsItem><ElDescriptionsItem label="图片">{{ row.d.file }}</ElDescriptionsItem><ElDescriptionsItem label="耗时">{{ fmt(row.d.ms) }}</ElDescriptionsItem><ElDescriptionsItem label="认成">{{ row.d.out }}</ElDescriptionsItem>
+              </ElDescriptions>
+              <div class="sec"><ElText tag="b" size="small" class="lab">模型原样回的</ElText><pre class="hi">{{ row.d.raw }}</pre></div>
+              <ElCollapse v-model="openNames" class="sec"><ElCollapseItem title="看图提示" name="vp"><pre>{{ row.d.prompt }}</pre></ElCollapseItem></ElCollapse>
             </template>
-            <details class="sec raw"><summary>原始 JSON</summary><pre>{{ js(row.d) }}</pre></details>
+            <ElCollapse v-model="openNames" class="sec raw"><ElCollapseItem title="原始 JSON" name="raw"><pre>{{ js(row.d) }}</pre></ElCollapseItem></ElCollapse>
           </template>
-          <div v-else class="emp">点左边一行看详情</div>
-        </div>
+          <ElEmpty v-else :image-size="40" description="点左边一行看详情" />
+        </ElScrollbar>
       </div>
     </template>
-  </div>
+  </ElCard>
 </template>
 <script setup lang="ts">
   import { ElMessage } from 'element-plus'
@@ -96,6 +117,10 @@
   const KC: Record<string, string> = { 模型: 'm', 代码: 'c', 人: 'h' }
   const NI: Record<string, string> = { agent: 'ri:sparkling-2-line', guard: 'ri:shield-keyhole-line', check: 'ri:checkbox-multiple-line', confirm: 'ri:checkbox-circle-line', do: 'ri:send-plane-line', human: 'ri:user-voice-line', __interrupt__: 'ri:pause-circle-line', __error__: 'ri:error-warning-line' }
   const EI: Record<string, string> = { llm: 'ri:brain-line', vision: 'ri:eye-line', search: 'ri:search-2-line', tool: 'ri:tools-line', check: 'ri:scales-3-line' }
+  const TT: Record<string, string> = { r: 'danger', g: 'success', b: 'primary' }
+  const MT: Record<string, string> = { human: 'warning', ai: 'primary', tool: 'success' }
+  const openNames = ref<string[]>(['sys'])
+  const pct = (v: number) => Math.min(100, Math.max(0, v * 100))
   const turns = ref<any[]>([]), pinned = ref(''), sel = ref('')
   const cur = computed(() => turns.value.find((t) => t.id === pinned.value) || turns.value[0])
   const spans = computed<any[]>(() => (cur.value ? cur.value.spans.filter((s: any) => s.node !== '__interrupt__' || s.wait) : []))
@@ -149,38 +174,32 @@
   watch(() => cur.value?.id, () => (sel.value = ''))
 </script>
 <style scoped lang="scss">
-  .dev { --m: #4f7bf7; --c: #12a594; --h: #ee7b3c; --r: #d9622b; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--default-box-color); border: 1px solid var(--art-card-border); border-radius: 22px; }
-  .hd { display: flex; flex-shrink: 0; gap: 12px; align-items: center; padding: 14px 16px 10px; border-bottom: 1px solid var(--art-card-border);
-    .tl { display: flex; flex-shrink: 0; gap: 6px; align-items: center; font-size: 15px; color: var(--art-gray-900); span { margin-left: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--art-gray-500); } }
-    .tabs { display: flex; flex: 1; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; button { display: flex; flex-shrink: 0; gap: 5px; align-items: center; padding: 4px 10px; font-size: 12px; color: var(--art-gray-700); cursor: pointer; background: var(--art-gray-100); border: 1px solid transparent; border-radius: 9px; &.on { color: var(--theme-color); background: color-mix(in srgb, var(--theme-color) 10%, var(--default-box-color)); border-color: color-mix(in srgb, var(--theme-color) 40%, transparent); } } .dot { width: 7px; height: 7px; background: var(--m); border-radius: 50%; animation: bl 0.9s infinite; } } }
-  .kv { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 6px 18px; align-items: center; padding: 10px 16px; font-size: 12.5px; border-bottom: 1px solid var(--art-card-border);
-    span { display: flex; gap: 6px; align-items: baseline; small { color: var(--art-gray-500); } b { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 600; color: var(--art-gray-900); } &.red b { color: var(--r); } }
-    .cp { display: flex; gap: 4px; align-items: center; margin-left: auto; color: var(--art-gray-600); cursor: pointer; &:hover { color: var(--theme-color); } } }
+  .dev { --m: #4f7bf7; --c: #12a594; --h: #ee7b3c; height: 100%; overflow: hidden; border-radius: 22px; > :deep(.el-card__body) { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 0; } }
+  .hd { display: flex; flex-shrink: 0; gap: 12px; align-items: center; padding: 10px 16px 0; .tl { display: flex; flex-shrink: 0; gap: 6px; align-items: center; span { margin-left: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--el-text-color-secondary); } } .tabs { flex: 1; min-width: 0; :deep(.el-tabs__header) { margin: 0; } } }
+  .kv { display: flex; flex-shrink: 0; gap: 12px; align-items: flex-start; padding: 10px 16px; .el-descriptions { flex: 1; } }
   .main { display: grid; flex: 1; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); min-height: 0; }
-  .wf { position: relative; padding: 6px 0 14px; overflow: hidden auto; border-right: 1px solid var(--art-card-border); scrollbar-width: thin;
-    .ax { position: sticky; top: -6px; z-index: 2; display: grid; grid-template-columns: 48% minmax(0, 1fr); height: 24px; padding: 0 12px 0 14px; background: var(--default-box-color); border-bottom: 1px dashed var(--art-card-border); .tr span { position: absolute; top: 5px; font-size: 10.5px; color: var(--art-gray-500); white-space: nowrap; transform: translateX(-50%); &:first-child { transform: none; } } }
-    .tk { display: grid; grid-template-columns: minmax(0, 1fr) 58px; align-items: center; height: 100%; .tr { position: relative; height: 100%; } small { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--art-gray-600); text-align: right; } }
-    .rw { display: grid; grid-template-columns: 48% minmax(0, 1fr); align-items: center; min-height: 30px; padding: 0 12px 0 14px; cursor: pointer; &:hover { background: var(--art-gray-100); } &.on { background: color-mix(in srgb, var(--theme-color) 9%, var(--default-box-color)); }
-      .lb { display: flex; gap: 7px; align-items: center; min-width: 0; b { overflow: hidden; font-size: 12.5px; font-weight: 500; color: var(--art-gray-900); text-overflow: ellipsis; white-space: nowrap; } em { flex-shrink: 0; padding: 0 7px; font-size: 11px; font-style: normal; line-height: 18px; border-radius: 6px; &.b { color: #2f55c9; background: #e6eeff; } &.g { color: #0b6f63; background: #dcf5f0; } &.r { color: #9a3412; background: #ffe9dc; } } }
-      &.sp { margin-top: 4px; .lb b { font-weight: 600; } }
-      &.ev .lb { padding-left: 22px; b { color: var(--art-gray-700); } }
-      .bar { position: absolute; top: 50%; height: 10px; background: var(--k); border-radius: 4px; opacity: 0.85; transform: translateY(-50%); }
-      &.sp .bar { height: 14px; opacity: 0.35; } }
-    .run { display: flex; gap: 6px; align-items: center; padding: 10px 16px; font-size: 12.5px; color: var(--art-gray-600); } }
-  .ic { display: grid; flex-shrink: 0; place-items: center; width: 22px; height: 22px; font-size: 13px; font-style: normal; color: var(--k); background: color-mix(in srgb, var(--k) 13%, var(--default-box-color)); border-radius: 7px; }
+  .wf { position: relative; overflow: hidden auto; border-right: 1px solid var(--el-border-color-lighter); scrollbar-width: thin;
+    .lb { display: flex; gap: 7px; align-items: center; min-width: 0; cursor: pointer; b { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; } }
+    :deep(.ev .lb) { padding-left: 20px; }
+    :deep(.sp .lb b) { font-weight: 600; }
+    :deep(.on td) { background: color-mix(in srgb, var(--theme-color) 9%, transparent) !important; }
+    :deep(.el-table__row) { cursor: pointer; }
+    .ax { position: relative; height: 16px; span { position: absolute; font-size: 10.5px; font-weight: 400; white-space: nowrap; transform: translateX(-50%); &:first-child { transform: none; } } }
+    .tr { position: relative; height: 18px; }
+    .bar { position: absolute; top: 50%; height: 10px; background: var(--k); border-radius: 4px; opacity: 0.85; transform: translateY(-50%); }
+    :deep(.sp .bar) { height: 14px; opacity: 0.35; }
+    .run { display: flex; gap: 6px; align-items: center; padding: 10px 16px; font-size: 12.5px; } }
   .m { --k: var(--m); } .c { --k: var(--c); } .h { --k: var(--h); }
-  .dt { min-width: 0; padding: 12px 16px 18px; overflow: hidden auto; scrollbar-width: thin;
-    h4 { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; font-size: 14.5px; color: var(--art-gray-900); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 8px; span { min-width: 0; padding: 7px 10px; font-size: 12.5px; color: var(--art-gray-900); overflow-wrap: anywhere; background: var(--art-gray-100); border-radius: 9px; small { display: block; font-size: 11px; color: var(--art-gray-500); } } b.r { color: var(--r); } b.g { color: #0b6f63; } }
-    .sec { margin-top: 10px; label, summary { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: var(--art-gray-700); cursor: default; } summary { cursor: pointer; } }
-    pre { max-height: 340px; padding: 9px 11px; margin: 0; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.55; color: var(--art-gray-800); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--art-gray-100); border-radius: 9px; &.hi { background: color-mix(in srgb, #4f7bf7 8%, var(--default-box-color)); } &.ctx :deep(.sx) { color: #2f55c9; } }
-    .st { padding: 5px 9px; margin: 0 0 4px; font-size: 12.5px; color: var(--art-gray-800); background: var(--art-gray-100); border-radius: 8px; &.red { color: #9a3412; background: #ffe9dc; } }
-    .mut { margin: 4px 0 0; font-size: 11.5px; color: var(--art-gray-500); }
-    .msg { margin-bottom: 6px; em { display: inline-block; margin-bottom: 3px; font-size: 11px; font-style: normal; color: var(--art-gray-600); &.human { color: #9a4b12; } &.ai { color: #2f55c9; } &.tool { color: #0b6f63; } } }
-    .sc { display: grid; grid-template-columns: minmax(0, 1fr) 66px; gap: 2px 8px; align-items: center; padding: 6px 8px; margin-bottom: 4px; border-radius: 8px; b { grid-column: 1; font-size: 12.5px; font-weight: 500; color: var(--art-gray-800); small { margin-left: 6px; color: var(--art-gray-500); } } em { grid-row: 1; grid-column: 2; font-size: 11px; font-style: normal; color: #0b6f63; text-align: right; } .bs { display: flex; grid-column: 1 / 3; gap: 8px; align-items: center; .bl { width: 26px; font-size: 10.5px; font-style: normal; color: var(--art-gray-500); } span { width: 32px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--art-gray-600); } } &.hit { background: #dcf5f0; } &.off { opacity: 0.55; } }
-    .b { position: relative; flex: 1; height: 7px; background: var(--art-gray-200); border-radius: 4px; i { display: block; height: 100%; background: #b6bfd3; border-radius: 4px; &.ok { background: var(--c); } } s { position: absolute; top: -3px; width: 2px; height: 13px; background: var(--r); } &.big { height: 10px; s { height: 16px; } } }
-    .tkn { display: inline-block; padding: 1px 8px; margin: 0 6px 4px 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; font-style: normal; color: #0b6f63; background: #dcf5f0; border-radius: 6px; &.bad { color: #9a3412; text-decoration: line-through; background: #ffe9dc; } }
+  .ic { color: var(--k); font-size: 15px; }
+  .dt { min-width: 0; padding: 0 16px; :deep(.el-scrollbar__view) { padding: 12px 0 18px; } h4 { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; font-size: 14.5px; }
+    .sec { margin-top: 10px; } .lab { display: block; margin-bottom: 5px; }
+    pre { max-height: 340px; padding: 9px 11px; margin: 0; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--el-fill-color-light); border-radius: 6px; &.ctx :deep(.sx) { color: var(--theme-color); } }
+    .tlv { padding-left: 2px; margin-top: 6px; }
+    .msg { margin-bottom: 6px; }
+    .sc { margin-bottom: 6px; &.off { opacity: 0.55; } :deep(.el-card__body) { padding: 8px 10px; } .th { display: flex; gap: 6px; align-items: center; font-size: 12.5px; } .bs { display: flex; gap: 8px; align-items: center; .bl { flex-shrink: 0; width: 38px; font-size: 10.5px; color: var(--el-text-color-secondary); } .el-progress { flex: 1; } :deep(.el-progress__text) { min-width: 120px !important; font-size: 11px !important; } } }
+    .mut { display: block; margin-top: 4px; }
+    .tkn { margin: 0 6px 4px 0; font-family: ui-monospace, Menlo, Consolas, monospace; }
     .raw { margin-top: 16px; } }
-  .emp { padding: 40px 20px; font-size: 13px; line-height: 1.7; color: var(--art-gray-500); text-align: center; }
-  .spin { animation: sp 1s linear infinite; } @keyframes sp { to { transform: rotate(360deg); } } @keyframes bl { 50% { opacity: 0.25; } }
+  .emp { flex: 1; }
+  .spin { animation: sp 1s linear infinite; } @keyframes sp { to { transform: rotate(360deg); } }
 </style>

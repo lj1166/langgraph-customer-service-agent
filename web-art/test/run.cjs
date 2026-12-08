@@ -19,7 +19,7 @@ ck('飞的卡片出现',true);await w(3200);await shot('card');
 ck('飞行元素清掉',await p.locator('.flychip').count()===0);ck('全落位',await p.locator('.desk .wait').count()===0);ck('对不上出现',await p.locator('.cl').count()===1);
 await p.locator('.fr',{hasText:'遇到的问题'}).hover();await w(400);await shot('link');ck('连线',await p.locator('svg.lk').count()===1);
 await p.locator('.fr',{hasText:'遇到的问题'}).click();await w(300);ck('跳原话',await p.locator('.cm.hit').count()===1);
-await p.locator('.fr',{hasText:'订单'}).first().click();await w(200);ck('看订单原文',await p.locator('.side dl').count()===1);await p.locator('.sd a').click();
+await p.locator('.fr',{hasText:'订单'}).first().click();await w(200);ck('看订单原文',await p.locator('.side .el-descriptions').count()===1);await p.locator('.sd a').click();
 await p.locator('.lk button',{hasText:'隔几堵墙'}).click();await p.locator('.cb .el-button').click();await w(600);await p.locator('.phone button',{hasText:'两堵'}).click();await w(700);ck('还缺补进来',await p.locator('.fr.nw').count()>=1);
 await p.locator('.opts button',{hasText:'先上门调试'}).click();await w(700);await shot('decide');
 ck('确认按钮看得见',await p.locator('.dec .dw .el-button').evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight-10));
