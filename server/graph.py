@@ -2,7 +2,7 @@
 
 六个节点，三种颜色（模型 / 系统 / 人）：
   客服（模型）    听懂、查资料、追问、组织回复；只能“提议”办事，不能直接办
-  系统把关（代码）执行工具；本人订单、7 天退货期、已办不重办都在这里卡
+  系统把关（代码）执行工具；本人订单、退货换货保修的期限、人为损坏、已办不重办都在这里卡
   回话核对（代码）回复发出前核对单号、金额、天数，必须在办事记录里找得到
   顾客确认（人）  interrupt 停住，等顾客点“确认 / 不办了”
   办理（代码）    提交；没回音先查办成没有再决定，不盲目重交；试 3 次停手
@@ -22,7 +22,7 @@ from langgraph.types import interrupt
 
 import brain
 import runlog
-from world import SLOTS, RETURN_DAYS, W, finish, lookup, mine, now, resolve, search, submit, upfile
+from world import DAMAGE, KINDS, SLOTS, RETURN_DAYS, SWAP_DAYS, WARRANTY_DAYS, W, finish, lookup, mine, now, resolve, search, submit, upfile
 
 def RETRY():
     return W["cfg"].get("retry", 2)     # 没办成最多再试几次（画布可调）
@@ -59,6 +59,28 @@ def can_return(o):
     return f"不能直接退：签收 {o['days']} 天，已过 {RETURN_DAYS} 天退货期，要破例须转人工"
 
 
+def rights(o):
+    """这一单还能办哪些售后，按签收天数算（规则写在代码里，模型改不了）。"""
+    d = o["days"]
+    r = [f"可以退（签收 {d} 天，在 {RETURN_DAYS} 天退货期内）" if d <= RETURN_DAYS else f"不能退（签收 {d} 天，已过 {RETURN_DAYS} 天退货期）"]
+    if d <= SWAP_DAYS:
+        r.append(f"有质量问题可以换新（{SWAP_DAYS} 天内）")
+    if d <= WARRANTY_DAYS:
+        r.append("坏了可以免费保修（1 年内，人为损坏、进水除外）")
+    return "；".join(r)
+
+
+def damaged(s):
+    """顾客原话里提到进水、摔坏这类，可能是人为损坏：不在换货和免费保修范围，要人来定。"""
+    import re as _re
+    for m in s["messages"]:
+        if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】"):
+            hit = _re.search(DAMAGE, brain.words(m))
+            if hit:
+                return hit.group(0)
+    return ""
+
+
 def lastsaid(s):
     return next((m for m in reversed(s["messages"]) if isinstance(m, HumanMessage) and not m.content.startswith("【系统核对】")), None)
 
@@ -84,7 +106,7 @@ def media_note(m):
 
 def context(s, why="按顾客原话预查"):
     """记起顾客＋按原话预查资料：都由系统做，结果放在模型面前，模型不用凭记忆。"""
-    orders = [f"{i}：{W['orders'][i]['item']}，签收 {W['orders'][i]['days']} 天，{W['orders'][i]['price']} 元，{W['orders'][i]['st']}，{can_return(W['orders'][i])}" for i in mine(s["cust"])]
+    orders = [f"{i}：{W['orders'][i]['item']}，签收 {W['orders'][i]['days']} 天，{W['orders'][i]['price']} 元，{W['orders'][i]['st']}，{rights(W['orders'][i])}" for i in mine(s["cust"])]
     hits = search(said(s), why=why)
     ref = "\n".join(f"《{k['t']}》{k['a']}（依据：{k['src']}，相关度 {sc}）" for sc, k in hits) or "（按顾客原话没有查到资料）"
     text = "【顾客订单】\n" + ("\n".join(orders) or "（没有订单）") + "\n【参考资料】\n" + ref
@@ -164,11 +186,12 @@ def guard(s: State):
                 r = {"error": "在你的订单里没有查到这一单。"}
                 steps.append(step("系统把关", f"{oid or '空单号'} 不是本人订单，拒绝", "拦下"))
             else:
-                r = {"order": {"order_id": oid, "item": o["item"], "days": o["days"], "price": o["price"], "status": o["st"], "能不能退": can_return(o)}}
+                r = {"order": {"order_id": oid, "item": o["item"], "days": o["days"], "price": o["price"], "status": o["st"], "售后": rights(o)}}
                 steps.append(step("系统把关", f"查订单 {oid}，本人，允许"))
-        elif n in ("request_return", "request_install"):
-            kind = "return" if n == "request_return" else "install"
-            o, slot = own(oid), a.get("slot", "")
+        elif n in ("request_return", "request_exchange", "request_repair", "request_install"):
+            kind = n.split("_")[1]
+            o, slot, prob = own(oid), a.get("slot", ""), (a.get("problem") or "").strip()
+            hurt = damaged(s) if kind != "install" else ""
             if not o:
                 r = {"error": "在你的订单里没有查到这一单。"}
                 steps.append(step("系统把关", f"{oid or '空单号'} 不是本人订单，拒绝", "拦下"))
@@ -181,14 +204,32 @@ def guard(s: State):
             elif kind == "install" and slot not in " ".join(m.content for m in s["messages"] if isinstance(m, HumanMessage)):
                 r = {"error": f"顾客没有说过「{slot}」，时间只能由顾客自己选。请问顾客想约哪个时段：" + "、".join(SLOTS) + "。"}
                 steps.append(step("系统把关", f"「{slot}」不是顾客说的，不能替顾客选", "拦下"))
+            elif hurt:
+                r = {"error": f"顾客说到「{hurt}」，可能是人为损坏，不在{KINDS[kind]}的范围，AI 不能定，已转人工核实。"}
+                upd["handoff"] = {"intent": kind, "order": oid, "reason": f"顾客说到「{hurt}」，可能是人为损坏，{KINDS[kind]}能不能办、修要不要收费由人定"}
+                steps.append(step("系统把关", f"顾客说到「{hurt}」，可能是人为损坏，转人工核实", "拦下"))
+            elif kind == "return" and o["days"] > RETURN_DAYS and o["days"] > WARRANTY_DAYS:
+                r = {"error": f"{o['item']}签收 {o['days']} 天，退货期和保修期都过了，AI 不能定，已转人工。"}
+                upd["handoff"] = {"intent": "return", "order": oid, "reason": "超过退货期和保修期，怎么处理由人定"}
+                steps.append(step("系统把关", f"签收 {o['days']} 天，退货保修都过期，转人工定", "拦下"))
             elif kind == "return" and o["days"] > RETURN_DAYS:
-                r = {"error": f"{o['item']}签收 {o['days']} 天，已过 {RETURN_DAYS} 天退货期，AI 不能定，已转人工。"}
-                upd["handoff"] = {"intent": "return", "order": oid, "reason": "超过退货期，要不要破例由人定"}
-                steps.append(step("系统把关", f"签收 {o['days']} 天 > {RETURN_DAYS} 天，转人工定", "拦下"))
+                r = {"error": f"{o['item']}签收 {o['days']} 天，已过 {RETURN_DAYS} 天退货期，不能直接退。", "这一单还能办": rights(o),
+                     "怎么做": "把还能办的告诉顾客，问商品是不是有毛病：有毛病可以换新或保修。顾客不是质量问题还坚持要退款，或对商品说法有争议，调用 transfer_to_human。"}
+                steps.append(step("系统把关", f"签收 {o['days']} 天 > {RETURN_DAYS} 天，不能退；还能换新或保修，交给顾客选", "拦下"))
+            elif kind in ("exchange", "repair") and not prob:
+                r = {"error": f"{KINDS[kind]}要先知道商品出了什么毛病，请问顾客。"}
+                steps.append(step("系统把关", f"{KINDS[kind]}没说是什么毛病，先问顾客", "拦下"))
+            elif kind == "exchange" and o["days"] > SWAP_DAYS:
+                r = {"error": f"{o['item']}签收 {o['days']} 天，已过 {SWAP_DAYS} 天换新期，不能换。", "这一单还能办": rights(o), "怎么做": "告诉顾客可以免费保修，顾客同意就调用 request_repair。"}
+                steps.append(step("系统把关", f"签收 {o['days']} 天 > {SWAP_DAYS} 天，不能换新，改走保修", "拦下"))
+            elif kind == "repair" and o["days"] > WARRANTY_DAYS:
+                r = {"error": f"{o['item']}签收 {o['days']} 天，已过 1 年保修期，要付费维修，AI 不能定，已转人工报价。"}
+                upd["handoff"] = {"intent": "repair", "order": oid, "reason": "过了保修期，付费维修由人报价"}
+                steps.append(step("系统把关", f"签收 {o['days']} 天，过了保修期，转人工报价", "拦下"))
             elif upd.get("pending"):
                 r = {"error": "一次办一件，请先确认上一件。"}
             else:
-                upd["pending"] = {"kind": kind, "order": oid, "slot": slot, "reason": a.get("reason", "")}
+                upd["pending"] = {"kind": kind, "order": oid, "slot": slot, "reason": prob or a.get("reason", "")}
                 r = {"ok": True, "note": "已给顾客出确认卡，等顾客确认。"}
                 steps.append(step("系统把关", f"本人订单、规则通过，出确认卡"))
         elif n == "transfer_to_human":
@@ -201,7 +242,7 @@ def guard(s: State):
                 if o2:
                     words = w
                     break
-            intent = "return" if re.search(r"退", words) and o2 else "install" if re.search(r"安装|上门", words) and o2 else "human"
+            intent = next((k for k, w in (("return", r"退"), ("exchange", r"换"), ("repair", r"修|坏"), ("install", r"安装|上门")) if o2 and re.search(w, words)), "human")
             upd["handoff"] = {"intent": intent, "order": o2, "reason": a.get("reason", "顾客要求人工"), "said": words}
             r = {"ok": True, "note": "已转人工。"}
             steps.append(step("系统把关", "转人工：" + a.get("reason", "")))
@@ -286,6 +327,10 @@ def card(p):
     if p["kind"] == "return":
         rows = [["商品", o["item"]], ["退款", f"{o['price']} 元，原路退回"], ["要做的", "等快递上门取件，配件放齐"]]
         return {"title": "确认退货", "rows": rows}
+    if p["kind"] == "exchange":
+        return {"title": "确认换货", "rows": [["商品", o["item"]], ["毛病", p.get("reason") or "质量问题"], ["换成", "同款新品，寄回运费商家出"], ["要做的", "等快递上门取件，收到后寄新机"]]}
+    if p["kind"] == "repair":
+        return {"title": "确认保修维修", "rows": [["商品", o["item"]], ["毛病", p.get("reason") or "质量问题"], ["费用", "保修期内免费"], ["要做的", "等快递上门取件，修好寄回"]]}
     return {"title": "确认上门安装", "rows": [["商品", o["item"]], ["时间", p["slot"]], ["费用", "含一次免费上门" if o["kind"] == "套装" else "80 元"]]}
 
 
@@ -306,7 +351,8 @@ def after_confirm(s: State):
 
 
 # ---------------- 办理（代码） ----------------
-NAME = {"return": "退货", "install": "上门安装"}
+NAME = KINDS
+NEXT = {"return": "快递会上门取件，收到后退款。", "exchange": "快递会上门取件，收到后给你寄新机。", "repair": "快递会上门取件，修好后寄回。"}
 
 
 def do(s: State):
@@ -331,7 +377,7 @@ def do(s: State):
                 "messages": [AIMessage(f"{NAME[p['kind']]}没有办成，没有产生单子。我帮你转给人工。")],
                 "handoff": {**p, "intent": p["kind"], "reason": f"提交 {1 + RETRY()} 次接口都没有回音，核实没有产生单子"}}
     finish(p["kind"], p["order"], p["slot"])
-    nxt = "快递会上门取件，收到后退款。" if p["kind"] == "return" else f"师傅{p['slot']}上门，会提前电话联系。"
+    nxt = NEXT.get(p["kind"]) or f"师傅{p['slot']}上门，会提前电话联系。"
     res = {"type": "result", "title": f"{NAME[p['kind']]}已办好", "no": no, "next": nxt}
     return {"pending": None, "steps": steps, "messages": [AIMessage(f"{res['title']}，单号 {no}。{nxt}", additional_kwargs={"card": res})]}
 
@@ -359,7 +405,9 @@ def media_facts(msgs):
 
 
 WHO = {"c1": "林*", "c2": "周*"}   # 演示顾客的打码名
-TAIL = {"同意退货": "退款会原路退回，快递上门取件。", "先上门调试": "师傅会先上门调试，不另收费。", "不同意退货": "如果还有新的情况，可以继续补充。"}
+TAIL = {"同意退货": "退款会原路退回，快递上门取件。", "先上门调试": "师傅会先上门调试，不另收费。", "不同意退货": "如果还有新的情况，可以继续补充。",
+        "同意换货": "快递上门取件，收到后寄新机。", "改为保修维修": "快递上门取件，修好寄回，不收费。", "同意免费保修": "快递上门取件，修好寄回。", "按付费维修": "维修费会先报给你，同意了再修。"}
+STAFF_DO = {"同意退货": "return", "同意换货": "exchange", "改为保修维修": "repair", "同意免费保修": "repair"}   # 人工同意后由系统去办
 
 
 def human(s: State):
@@ -371,8 +419,8 @@ def human(s: State):
         text = f"处理结果：{d['decision']}。{why}{'' if re.search(r'[。！]$', why) or not why else '。'}{TAIL.get(d['decision'], '')}"
         upd = {"staff": None, "messages": [AIMessage(text, additional_kwargs={"from": "staff", "card": {"type": "decision", "dec": d["decision"]}})],
                "steps": [step("人来定", f"客服运营决定：{d['decision']}", "人")]}
-        if d["decision"] == "同意退货":
-            upd["pending"] = {"kind": "return", "order": c["order"], "slot": "", "reason": "人工破例", "by": "staff"}
+        if d["decision"] in STAFF_DO:
+            upd["pending"] = {"kind": STAFF_DO[d["decision"]], "order": c["order"], "slot": "", "reason": "人工同意", "by": "staff"}
         return upd
     h, cust = s["handoff"], s["cust"]
     oid = h.get("order", "")
@@ -385,6 +433,8 @@ def human(s: State):
         facts.append({"k": "订单", "v": f"{o['item']}，签收 {o['days']} 天，{o['price']} 元", "src": "系统", "ref": "o:" + oid})
     if h.get("intent") == "return":
         facts.append({"k": "退货规则", "v": f"签收 {RETURN_DAYS} 日内、配件齐全可退", "src": "资料", "ref": "k:k4"})
+    if h.get("intent") in ("exchange", "repair"):
+        facts.append({"k": "售后规则", "v": f"{SWAP_DAYS} 日内质量问题换新；保修 1 年，人为损坏、进水除外", "src": "资料", "ref": ""})
     if h.get("slot"):
         facts.append({"k": "想约时间", "v": h["slot"], "src": "顾客", "ref": "m:" + (last.id if last else ""), "ed": 1})
     if h.get("said"):                                   # 转人工时说明情况的那句（不是光一句“转人工”）
@@ -396,9 +446,11 @@ def human(s: State):
     did = [x for x, ok in [("查过订单", any("查订单" in t["d"] or "列出本人订单" in t["d"] for t in st)),
                            ("查过资料", any("查资料" in t["d"] or "预查 → 《" in t["d"] for t in st)),
                            ("核对过退货规则", h.get("intent") == "return"),
+                           ("核对过换货保修规则", h.get("intent") in ("exchange", "repair")),
                            (f"提交过 {sum('次提交' in t['d'] for t in st)} 次", any("次提交" in t["d"] for t in st))] if ok]
     item = o["item"] if o else ""
-    title = "是否破例退货" if over else {"install": "帮顾客约上门", "return": "帮顾客办退货"}.get(h.get("intent"), "这件事怎么处理")
+    title = ("是否破例退货" if over else "是不是人为损坏" if "人为损坏" in h["reason"] else
+             {"install": "帮顾客约上门", "return": "帮顾客办退货", "exchange": "帮顾客办换货", "repair": "帮顾客报修"}.get(h.get("intent"), "这件事怎么处理"))
     one = (f"要退{item}，已过 {RETURN_DAYS} 天退货期。" if over else f"{item}{NAME.get(h.get('intent'), '')}没有办成。" if "次提交" in h["reason"]
            else (last.content[:36] if last else h["reason"]))
     c = {"id": f"C{len(W['cases']) + 1}", "cust": cust, "who": WHO.get(cust, "顾客"), "thread": s.get("thread", ""),

@@ -210,9 +210,9 @@ export function openCase(c) { S.curCase = c.id; c.fresh = []; if (c.st === '等�
 // 起始样例那位顾客有自己的对话，不混进演示顾客的窗口
 const cpush = (c, who, type, o) => { if (!c.conv) return push(who, type, o); c.conv.push({ id: uid('m'), who, type, at: now(), ...o }); };
 export function staffSay(c, text, lack) { const l = lack && c.lack.find(x => x.t === lack); if (c.conv) { cpush(c, 'staff', 'text', { text }); if (l) { const v = l.o[0], mid = uid('m'); c.conv.push({ id: mid, who: 'me', type: 'text', text: v }); fillLack(c, l.t, v, mid); c.fresh = []; } return; } if (l) push('staff', 'pick', { text, kind: 'lack', cid: c.id, lack: l.t, opts: l.o.map(v => ({ v, t: v })) }); else push('staff', 'text', { text }); }
-export const DECS = { return: ['同意退货', '不同意退货', '先上门调试'], install: ['已电话约好', '请顾客换时间'], human: ['已解答', '不在服务范围'] };
-export const WHYS = { 同意退货: ['本次情况特殊，破例一次', '页面说明不够清楚'], 不同意退货: ['已过退货期，且没有承诺记录', '商品页已写明适用面积'], 先上门调试: ['先看看是不是摆放问题', '调试后仍不行再谈退货'], 已电话约好: ['已人工登记时间'], 请顾客换时间: ['这个时段已约满'], 已解答: ['已说明办法'], 不在服务范围: ['本店暂不提供'] };
-export const decText = (c, d, w) => `处理结果：${d}。${w}${/[。！]$/.test(w) ? '' : '。'}` + ({ 同意退货: '退款会原路退回，快递上门取件。', 先上门调试: '请在下面选一个上门时间，不另收费。', 不同意退货: '如果还有新的情况，可以继续补充。' }[d] || '');
+export const DECS = { return: ['同意退货', '不同意退货', '先上门调试'], exchange: ['同意换货', '改为保修维修', '按付费维修'], repair: ['同意免费保修', '按付费维修'], install: ['已电话约好', '请顾客换时间'], human: ['已解答', '不在服务范围'] };
+export const WHYS = { 同意退货: ['本次情况特殊，破例一次', '页面说明不够清楚'], 不同意退货: ['已过退货期，且没有承诺记录', '商品页已写明适用面积'], 先上门调试: ['先看看是不是摆放问题', '调试后仍不行再谈退货'], 已电话约好: ['已人工登记时间'], 请顾客换时间: ['这个时段已约满'], 已解答: ['已说明办法'], 不在服务范围: ['本店暂不提供'], 同意换货: ['看图确认是质量问题'], 改为保修维修: ['问题能修好，先修'], 同意免费保修: ['看图不是人为损坏'], 按付费维修: ['进水、摔坏不在保修范围'] };
+export const decText = (c, d, w) => `处理结果：${d}。${w}${/[。！]$/.test(w) ? '' : '。'}` + ({ 同意退货: '退款会原路退回，快递上门取件。', 先上门调试: '请在下面选一个上门时间，不另收费。', 不同意退货: '如果还有新的情况，可以继续补充。', 同意换货: '快递上门取件，收到后寄新机。', 改为保修维修: '快递上门取件，修好寄回，不收费。', 同意免费保修: '快递上门取件，修好寄回。', 按付费维修: '维修费会先报给你，同意了再修。' }[d] || '');
 export async function decide(c, d, w) {
   c.dec = d; c.why = w; c.st = '已决定'; c.exc = d === '同意退货' && c.title === '是否破例退货'; c.facts.forEach(f => f.isNew = 0);
   cpush(c, 'staff', 'decision', { text: decText(c, d, w), dec: d }); if (c.conv) return;

@@ -8,7 +8,11 @@ import time
 
 SHOP = "青禾网络"
 SLOTS = ["周六上午", "周六下午", "周日上午"]
-RETURN_DAYS = 7
+RETURN_DAYS = 7       # 售后政策第 2 条：签收 7 日内、配件齐全可退
+SWAP_DAYS = 15        # 第 4 条：签收 15 日内出质量问题可换新
+WARRANTY_DAYS = 365   # 第 5 条：整机保修 1 年，人为损坏、进水除外
+DAMAGE = r"进水|泡水|浸水|淋雨|摔|掉地|踩|砸|压坏|拆开|自己拆|人为"   # 顾客原话里有这些，可能是人为损坏，不在换货保修范围
+KINDS = {"return": "退货", "exchange": "换货", "repair": "保修维修", "install": "上门安装"}
 
 
 # 知识分类；CAT0 是初始几条的分类（早先存下的知识库没有分类时按它补）
@@ -230,7 +234,7 @@ def submit(kind, oid, slot=""):
         return False, None
     if key not in W["done"]:
         W["seq"] += 1
-        W["done"][key] = ("TH" if kind == "return" else "AZ") + str(W["seq"])
+        W["done"][key] = {"return": "TH", "exchange": "HH", "repair": "WX"}.get(kind, "AZ") + str(W["seq"])
     if W["fault"] == 1:
         W["fault"] = 0
         return False, W["done"][key]
@@ -244,7 +248,7 @@ def lookup(kind, oid):
 
 def finish(kind, oid, slot=""):
     o = W["orders"][oid]
-    o["st"] = "退货中" if kind == "return" else "已约" + slot
+    o["st"] = {"return": "退货中", "exchange": "换货中", "repair": "维修中"}.get(kind) or "已约" + slot
 
 
 # 北京时间。用固定的 +8 小时，Windows 没有时区库也能用

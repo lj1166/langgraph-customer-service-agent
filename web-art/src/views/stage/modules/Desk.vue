@@ -54,7 +54,7 @@
   const emit = defineEmits(['hover'])
   const see = ref<any>(null)
   const ICON: Record<string, string> = { 顾客发的图: 'ri:image-line', 顾客发的视频: 'ri:video-line', 订单: 'ri:shopping-bag-3-line', 退货规则: 'ri:book-2-line', 遇到的问题: 'ri:error-warning-line', 试过什么: 'ri:tools-line', 想约时间: 'ri:calendar-line' }
-  const DICON: Record<string, string> = { 同意退货: 'ri:arrow-go-back-line', 不同意退货: 'ri:close-circle-line', 先上门调试: 'ri:tools-line', 已电话约好: 'ri:phone-line', 请顾客换时间: 'ri:calendar-line', 已解答: 'ri:chat-check-line', 不在服务范围: 'ri:close-circle-line' }
+  const DICON: Record<string, string> = { 同意退货: 'ri:arrow-go-back-line', 不同意退货: 'ri:close-circle-line', 先上门调试: 'ri:tools-line', 已电话约好: 'ri:phone-line', 请顾客换时间: 'ri:calendar-line', 已解答: 'ri:chat-check-line', 不在服务范围: 'ri:close-circle-line', 同意换货: 'ri:exchange-line', 改为保修维修: 'ri:tools-line', 同意免费保修: 'ri:tools-line', 按付费维修: 'ri:money-cny-circle-line' }
   const WHO: Record<string, string> = { me: '顾客', ai: '智能客服', staff: '我' }
   const draft = ref(''), lackOf = ref(''), dec = ref(''), why = ref(''), keep = ref('不用'), doc = ref<any>(null), focus = ref('')
   const conv = ref<HTMLElement>(), dw = ref<HTMLElement>(), cardEl = ref<HTMLElement>()

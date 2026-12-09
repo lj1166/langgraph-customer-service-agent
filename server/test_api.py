@@ -69,6 +69,8 @@ expect("没办，转去答新问题", "子路由" in done(evs)["messages"][-1]["
 print("■ 超期退货 → 交接卡 → 顾客核对 → 人工决定 → 回到流程办好")
 C.post("/api/reset")
 sse("/api/chat", {"thread": "a4", "text": "全屋套装我要退货"})
+expect("超期先不转人工", not C.get("/api/cases").json())
+sse("/api/chat", {"thread": "a4", "text": "不是质量问题，就是要退，转人工"})
 cs = C.get("/api/cases").json()
 expect("有交接卡，记着是哪段对话", cs and cs[0]["thread"] == "a4" and cs[0]["st"] == "待核对")
 expect("顾客核对后变成等人工", C.post(f"/api/cases/{cs[0]['id']}/relay").json()["st"] == "等人工")

@@ -98,8 +98,10 @@ scene("查别人的订单：系统拦下")
 c = Chat().say("查一下 R2001")
 expect("拒绝", "没有查到这一单" in c.replies[-1] and any(x["k"] == "拦下" for x in c.steps))
 
-scene("超过 7 天要退：AI 不能定，整理交接卡给人")
+scene("超过 7 天要退：先告诉顾客还能换新、保修；顾客坚持退款才整理交接卡给人")
 c = Chat().say("全屋套装我要退货")
+expect("不转人工，告诉顾客还能换新", not world.W["cases"] and "换新" in c.replies[-1])
+c.say("不是质量问题，就是要退，转人工")
 expect("走到人来定，生成交接卡", "人来定" in c.path and world.W["cases"] and world.W["cases"][0]["order"] == "R1002")
 expect("交接卡事实由系统填：签收 10 天、1299 元", "签收 10 天，1299 元" in str(world.W["cases"][0]["facts"]))
 cid = world.W["cases"][0]["id"]
@@ -162,7 +164,7 @@ def both(messages, ctx=""):
 brain.think = both
 c = Chat().say("两个都退了吧")
 brain.think = real
-expect("超期那单转人工", world.W["cases"] and world.W["cases"][0]["order"] == "R1002")
+expect("超期那单没办也没转人工，告诉顾客还能换新保修", not world.W["cases"] and "R1002" not in str(world.W["done"]))
 expect("没超期那单没被直接办掉，而是出确认卡", not world.W["done"] and c.card and c.card["title"] == "确认退货")
 
 scene("模型直接转人工（没走退货）：系统从原话对出订单和意图，交接卡照样能“同意退货”")
